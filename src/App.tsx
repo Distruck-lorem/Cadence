@@ -50,6 +50,7 @@ import { MiniPlayer } from './ui/components/MiniPlayer';
 import { SaveToPlaylistModal } from './ui/components/SaveToPlaylistModal';
 import { SettingsModal } from './ui/components/SettingsModal';
 import { useAudioGraph } from './ui/hooks/useAudioGraph';
+import { useMediaSession } from './ui/hooks/useMediaSession';
 import { useYouTubePlayer } from './ui/hooks/useYouTubePlayer';
 import { DecksPage } from './ui/pages/DecksPage';
 import { FlashcardPage } from './ui/pages/FlashcardPage';
@@ -502,6 +503,28 @@ export function App() {
       void openPlaylistSongAt(activePlaylist, activePlaylistIndex + 1, true);
     }
   };
+
+  useMediaSession({
+    song: activeSong,
+    videoId: player.videoId,
+    isPlaying: player.isPlaying,
+    currentTime: player.currentTime,
+    duration: player.duration,
+    playbackRate: player.playbackRate,
+    canPrev: Boolean(activePlaylist && activePlaylistIndex > 0),
+    canNext: Boolean(activePlaylist && activePlaylistIndex + 1 < activePlaylistSongs.length),
+    onPlay: player.play,
+    onPause: player.pause,
+    onSeekTo: player.seekTo,
+    onPrev:
+      activePlaylist && activePlaylistIndex > 0
+        ? () => void openPlaylistSongAt(activePlaylist, activePlaylistIndex - 1, true)
+        : undefined,
+    onNext:
+      activePlaylist && activePlaylistIndex + 1 < activePlaylistSongs.length
+        ? () => void openPlaylistSongAt(activePlaylist, activePlaylistIndex + 1, true)
+        : undefined,
+  });
 
   // Auto-refine LRCLIB match once real YouTube video duration becomes known (fixes wrong MV/cut timestamps)
   useEffect(() => {
