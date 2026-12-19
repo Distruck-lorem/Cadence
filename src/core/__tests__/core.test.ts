@@ -1,0 +1,676 @@
+import { describe, expect, it } from 'vitest';
+import {
+  analyzeFrequencyBuffers,
+  buildLogBandBins,
+} from '../audio/audioGraphService';
+import { buildDeckCandidates, createDeckAndCardsFromCandidates } from '../deck-builder/deckBuilder';
+import { mergeDecksBalanced } from '../deck-builder/deckMerger';
+import { createJapaneseAdapter } from '../language/japaneseAdapter';
+import { createMandarinAdapter } from '../language/mandarinAdapter';
+import { kanaToRomaji } from '../language/romaji';
+import {
+  buildWebLyricsSearchUrls,
+  cleanYouTubeTitleForLyrics,
+  findBestLyrics,
+  rankLrcLibCandidates,
+} from '../lyrics/lrclib';
+import {
+  detectLyricLanguage,
+  extractMergedDragWord,
+  findActiveLineIndex,
+  getLineSweepProgress,
+  getLyricPlaybackState,
+  parseLyrics,
+} from '../lyrics/lrcParser';
+import { isStaleFallbackTranslation, translateLyricLines } from '../lyrics/translator';
+import { extractYouTubeVideoId, parseYouTubeInput } from '../player/youtube';
+import {
+  applyCardRating,
+  getAnkiPhaseStats,
+  getCardPhase,
+  getDueCards,
+  previewRatingIntervals,
+} from '../srs/fsrsEngine';
+import {
+  STREAK_DAILY_TARGET,
+  addDaysToDateKey,
+  computeStreakSummary,
+  getMonthCalendarCells,
+  toLocalDateKey,
+} from '../srs/streakEngine';
+import type { DailyStreakLog, Song } from '../types';
+
+const mockCedict = {
+  '故事': [['gù shi', ['story', 'tale']] as [string, string[]]],
+  '从前': [['cóng qián', ['previously', 'formerly']] as [string, string[]]],
+  '确实': [['què shí', ['indeed', 'really'], '確實'] as [string, string[], string]],
+  '黄花': [['huáng huā', ['yellow flower']] as [string, string[]]],
+  '的': [['de', ['of (possessive particle)']] as [string, string[]]],
+  '小': [['xiǎo', ['small', 'tiny']] as [string, string[]]],
+};
+
+const mockDecomp = {
+  '从': { r: '人', d: '⿰人人', m: 'from; follow', p: 'cóng' },
+  '前': { r: '刂', d: '⿱䒑⿲月刂', m: 'front; forward', p: 'qián' },
+  '人': { r: '人', d: '人', m: 'person', p: 'rén' },
+  '月': { r: '月', d: '月', m: 'moon; month', p: 'yuè' },
+  '刂': { r: '刂', d: '刂', m: 'knife', p: 'dāo' },
+};
+
+describe('M1: YouTube URL Parser', () => {
+  it('extracts videoId from YouTube Music and standard YouTube URLs', () => {
+    expect(extractYouTubeVideoId('https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD')).toBe(
+      'dQw4w9WgXcQ'
+    );
+    expect(extractYouTubeVideoId('https://youtu.be/AbCdEf12345?t=30')).toBe('AbCdEf12345');
+    expect(extractYouTubeVideoId('https://www.youtube.com/shorts/XyZ98765432')).toBe(
+      'XyZ98765432'
+    );
+    expect(extractYouTubeVideoId('https://example.com/watch?v=dQw4w9WgXcQ')).toBeNull();
+  });
+});
+
+describe('M2: Lyrics Parser & Title Cleaner', () => {
+  it('cleans noisy YouTube titles for LRCLIB queries', () => {
+    const cleaned = cleanYouTubeTitleForLyrics(
+      '周杰伦 Jay Chou - 晴天 (Official MV) [HD]',
+      'Jay Chou - Topic'
+    );
+    expect(cleaned.title).toContain('晴天');
+    expect(cleaned.artist).toContain('Jay Chou');
+  });
+
+  it('parses standard LRC and computes active line + sweep progress', () => {
+    const raw = `[ti:晴天]\n[00:10.00]故事的小黄花\n[00:15.00]从前`;
+    const parsed = parseLyrics(raw);
+    expect(parsed.syncLevel).toBe('line');
+    expect(parsed.lines).toHaveLength(2);
+    expect(parsed.lines[0].startTime).toBe(10);
+    expect(parsed.lines[0].endTime).toBe(15);
+
+    expect(findActiveLineIndex(parsed.lines, 12)).toBe(0);
+    expect(findActiveLineIndex(parsed.lines, 16)).toBe(1);
+    const prog = getLineSweepProgress(parsed.lines[0], 12.5, 'line', true);
+    expect(prog).toBeCloseTo(0.5, 2);
+  });
+
+  it('parses enhanced per-word LRC timestamps', () => {
+    const raw = `[00:10.00]<00:10.00>从前 <00:12.00>故事<00:13.50>`;
+    const parsed = parseLyrics(raw);
+    expect(parsed.syncLevel).toBe('enhanced');
+    expect(parsed.lines[0].tokens[0].startTime).toBe(10);
+    const lastTok = parsed.lines[0].tokens[parsed.lines[0].tokens.length - 1];
+    expect(lastTok.endTime).toBeCloseTo(13.5, 2);
+  });
+
+  it('caps line endTime at blank instrumental break timestamps and parses spaced/comma tags', () => {
+    const raw = `\uFEFF[00:10,50] [00:45.00] 第一句\n[00:14.00]\n[00:50.00] 尾声\n[offset:500]`;
+    const parsed = parseLyrics(raw);
+    // Offset +500ms shifts lines 0.5s earlier
+    expect(parsed.lines.map((l) => l.startTime)).toEqual([10, 44.5, 49.5]);
+    // Line 0 ends at the blank break marker (14 - 0.5 = 13.5), not 44.5!
+    expect(parsed.lines[0].endTime).toBeCloseTo(13.5, 2);
+  });
+
+  it('detects intro, interlude, and outro melody phases when vocals pause', () => {
+    const parsed = parseLyrics(`[00:15.00]第一句\n[00:19.00]\n[00:40.00]最後一句`);
+    // Intro before first lyric (15s > 2s)
+    const intro = getLyricPlaybackState(parsed.lines, 4, parsed.syncLevel, 60);
+    expect(intro.inMelody).toBe(true);
+    expect(intro.melodyKind).toBe('intro');
+    expect(intro.nextLineIndex).toBe(0);
+
+    // Active vocal at 16s
+    const singing = getLyricPlaybackState(parsed.lines, 16, parsed.syncLevel, 60);
+    expect(singing.inMelody).toBe(false);
+    expect(singing.activeIndex).toBe(0);
+
+    // Interlude melody after explicit break [00:19.00] -> [00:40.00]
+    const interlude = getLyricPlaybackState(parsed.lines, 24, parsed.syncLevel, 60);
+    expect(interlude.inMelody).toBe(true);
+    expect(interlude.melodyKind).toBe('interlude');
+    expect(interlude.activeIndex).toBe(-1);
+    expect(interlude.nextLineIndex).toBe(1);
+
+    // Outro melody well after final line ends
+    const outro = getLyricPlaybackState(parsed.lines, 55, parsed.syncLevel, 60);
+    expect(outro.inMelody).toBe(true);
+    expect(outro.melodyKind).toBe('outro');
+  });
+
+  it('ranks LRCLIB candidates by target duration match and preserves 【Title】', () => {
+    const cleaned = cleanYouTubeTitleForLyrics('周杰伦【晴天】Official MV', 'Jay Chou - Topic');
+    expect(cleaned.title).toContain('晴天');
+
+    const jpCleaned = cleanYouTubeTitleForLyrics(
+      'Official髭男dism「Pretender」Official Video',
+      'Official髭男dism'
+    );
+    expect(jpCleaned.title).toBe('Pretender');
+    expect(jpCleaned.artist).toBe('Official髭男dism');
+
+    const ranked = rankLrcLibCandidates(
+      [
+        {
+          id: 1,
+          trackName: '晴天 (Live)',
+          artistName: 'Jay Chou',
+          duration: 310,
+          syncedLyrics: '[00:10.00]Live',
+        },
+        {
+          id: 2,
+          trackName: '晴天',
+          artistName: 'Jay Chou',
+          duration: 269,
+          syncedLyrics: '[00:28.00]Album',
+        },
+      ],
+      { targetDuration: 270, expectedTitle: '晴天', expectedArtist: 'Jay Chou' }
+    );
+    expect(ranked[0].id).toBe(2);
+  });
+});
+
+describe('M3: Mandarin Adapter', () => {
+  it('tokenizes using greedy longest match and decomposes Hanzi radicals', () => {
+    const adapter = createMandarinAdapter(mockCedict, mockDecomp);
+    const tokens = adapter.tokenize('从前的故事');
+    expect(tokens.map((t) => t.text)).toEqual(['从前', '的', '故事']);
+
+    const detail = adapter.lookupWord('从前');
+    expect(detail).not.toBeNull();
+    expect(detail?.pinyin).toBe('cóng qián');
+    expect(detail?.definitions).toContain('previously');
+    expect(detail?.characters).toHaveLength(2);
+    expect(detail?.characters[0].radical).toBe('人');
+    expect(detail?.characters[0].radicalMeaning).toBe('person');
+    expect(detail?.characters[1].components.map((c) => c.char)).toContain('月');
+
+    // Supports Traditional Chinese keys as well as Simplified
+    const tradTokens = adapter.tokenize('小確實');
+    expect(tradTokens.map((t) => t.text)).toEqual(['小', '確實']);
+    const tradDetail = adapter.lookupWord('確實');
+    expect(tradDetail?.pinyin).toBe('què shí');
+    expect(tradDetail?.definitions).toContain('indeed');
+    expect(tradDetail?.isFallback).toBeUndefined();
+  });
+});
+
+describe('M8: Streak Calendar Engine (10 unique Easy words/day)', () => {
+  it('activates streak only when >= 10 unique Easy words are recorded in a day', () => {
+    const now = new Date(2026, 11, 18, 12, 0, 0);
+    const todayKey = toLocalDateKey(now);
+    const yesterdayKey = addDaysToDateKey(todayKey, -1);
+    const twoDaysAgoKey = addDaysToDateKey(todayKey, -2);
+
+    const mkLog = (dateKey: string, count: number): DailyStreakLog => ({
+      id: `acc_${dateKey}`,
+      accountId: 'acc',
+      dateKey,
+      words: Array.from({ length: count }, (_, i) => `word_${i}`),
+      updatedAt: now.getTime(),
+    });
+
+    // Only 9 Easy words today & no prior active days -> streak still 0
+    const partial = computeStreakSummary([mkLog(todayKey, STREAK_DAILY_TARGET - 1)], now);
+    expect(partial.todayCompleted).toBe(false);
+    expect(partial.currentStreak).toBe(0);
+
+    // 2 consecutive active days ending yesterday, 5 words so far today -> streak preserves 2
+    const ongoing = computeStreakSummary(
+      [mkLog(twoDaysAgoKey, 10), mkLog(yesterdayKey, 11), mkLog(todayKey, 5)],
+      now
+    );
+    expect(ongoing.currentStreak).toBe(2);
+    expect(ongoing.todayCompleted).toBe(false);
+
+    // Reach 10 Easy words today -> streak advances to 3!
+    const completed = computeStreakSummary(
+      [mkLog(twoDaysAgoKey, 10), mkLog(yesterdayKey, 11), mkLog(todayKey, 10)],
+      now
+    );
+    expect(completed.todayCompleted).toBe(true);
+    expect(completed.currentStreak).toBe(3);
+    expect(completed.longestStreak).toBe(3);
+
+    const cells = getMonthCalendarCells(
+      2026,
+      11,
+      [mkLog(yesterdayKey, 9), mkLog(todayKey, 10)],
+      now
+    );
+    const todayCell = cells.find((c) => c.dateKey === todayKey);
+    const yesterdayCell = cells.find((c) => c.dateKey === yesterdayKey);
+    expect(todayCell?.isActive).toBe(true);
+    expect(todayCell?.isToday).toBe(true);
+    expect(yesterdayCell?.isActive).toBe(false);
+    expect(yesterdayCell?.isPartial).toBe(true);
+  });
+});
+
+describe('M3b: Japanese Adapter & Romaji', () => {
+  const mockJmdict = {
+    夜: [['よる', ['night', 'evening']]] as [string, string[]][],
+    笑う: [['わらう', ['to laugh', 'to smile']]] as [string, string[]][],
+    アイドル: [['アイドル', ['idol']]] as [string, string[]][],
+  };
+  const mockKanjidic = {
+    夜: { r: ['ヨ', 'よる'], m: ['night'] },
+    笑: { r: ['ショウ', 'わら.う'], m: ['laugh'] },
+  };
+
+  it('detects Japanese vs Mandarin lyrics and converts Kana to Hepburn Romaji', () => {
+    expect(detectLyricLanguage('夜に駆ける')).toBe('ja');
+    expect(detectLyricLanguage('故事的小黄花')).toBe('zh');
+
+    expect(kanaToRomaji('ありがとう')).toBe('arigatou');
+    expect(kanaToRomaji('アイドル')).toBe('aidoru');
+    expect(kanaToRomaji('しんあい')).toBe("shin'ai");
+    expect(kanaToRomaji('やっぱり')).toBe('yappari');
+    expect(kanaToRomaji('は', { asToken: true })).toBe('wa');
+    expect(kanaToRomaji('へ', { asToken: true })).toBe('e');
+    expect(kanaToRomaji('を', { asToken: true })).toBe('o');
+  });
+
+  it('tokenizes Japanese lyrics, resolves inflected verbs, and outputs Romaji + Kanji details', () => {
+    const jp = createJapaneseAdapter(mockJmdict, mockKanjidic, mockDecomp);
+    const tokens = jp.tokenize('夜に笑ってアイドル');
+    expect(tokens.map((t) => t.text)).toEqual(['夜', 'に', '笑って', 'アイドル']);
+    expect(tokens.map((t) => jp.getTokenPinyin(t.text))).toEqual([
+      'yoru',
+      'ni',
+      'waratte',
+      'aidoru',
+    ]);
+
+    const detail = jp.lookupWord('笑って');
+    expect(detail).not.toBeNull();
+    expect(detail?.pinyin).toBe('waratte');
+    expect(detail?.definitions).toContain('to laugh');
+    expect(detail?.characters[0].meaning).toContain('laugh');
+  });
+});
+
+describe('M6 & M7: Deck Builder & FSRS Engine', () => {
+  it('deduplicates vocab cards and schedules via FSRS', () => {
+    const adapter = createMandarinAdapter(mockCedict, mockDecomp);
+    const parsed = parseLyrics('[00:10.00]从前的故事\n[00:14.00]从前的小黄花', (t) =>
+      adapter.tokenize(t)
+    );
+    const song: Song = {
+      id: 'song_1',
+      videoId: 'vid_12345678',
+      title: '晴天',
+      artist: 'Jay Chou',
+      language: 'zh',
+      syncLevel: parsed.syncLevel,
+      rawLyrics: '',
+      lines: parsed.lines,
+      createdAt: 1000,
+      lastOpenedAt: 1000,
+    };
+
+    const candidates = buildDeckCandidates(song, 'vocab', adapter, []);
+    const words = candidates.map((c) => c.targetText);
+    // '从前' and '的' appear twice in lyrics, must only appear once in vocab deck
+    expect(words.filter((w) => w === '从前')).toHaveLength(1);
+    expect(words.filter((w) => w === '的')).toHaveLength(1);
+
+    const { deck, cards } = createDeckAndCardsFromCandidates({
+      song,
+      mode: 'vocab',
+      selectedCandidates: candidates,
+    });
+    expect(deck.mode).toBe('vocab');
+    expect(cards.length).toBe(candidates.length);
+    expect(getDueCards(cards, Date.now() + 1000).length).toBe(cards.length);
+
+    const preview = previewRatingIntervals(cards[0]);
+    expect(preview.good).toBeTruthy();
+
+    const reviewed = applyCardRating(cards[0], 'easy');
+    expect(reviewed.dueAt).toBeGreaterThan(cards[0].dueAt);
+    expect(getCardPhase(cards[0])).toBe('new');
+
+    const againCard = applyCardRating(cards[0], 'again');
+    expect(getCardPhase(againCard)).toBe('learn');
+
+    const stats = getAnkiPhaseStats([cards[0], againCard, reviewed], cards[0].dueAt);
+    expect(stats.all).toEqual({ new: 1, learn: 1, review: 1, total: 3 });
+    expect(stats.due.new).toBe(1);
+  });
+
+  it('detects both single video and playlist URLs from YouTube and YouTube Music', () => {
+    expect(
+      parseYouTubeInput('https://music.youtube.com/playlist?list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj')
+    ).toEqual({
+      videoId: null,
+      playlistId: 'PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj',
+    });
+    expect(
+      parseYouTubeInput('https://www.youtube.com/playlist?list=OLAK5uy_abc12345678')
+    ).toEqual({
+      videoId: null,
+      playlistId: 'OLAK5uy_abc12345678',
+    });
+    expect(
+      parseYouTubeInput(
+        'https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj'
+      )
+    ).toEqual({
+      videoId: 'dQw4w9WgXcQ',
+      playlistId: 'PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj',
+    });
+    expect(parseYouTubeInput('https://youtu.be/dQw4w9WgXcQ?list=PL1234567890')).toEqual({
+      videoId: 'dQw4w9WgXcQ',
+      playlistId: 'PL1234567890',
+    });
+    expect(parseYouTubeInput('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toEqual({
+      videoId: 'dQw4w9WgXcQ',
+      playlistId: null,
+    });
+  });
+
+  it('merges adjacent or spaced tokens across a forward/backward drag span', () => {
+    const tokens = [
+      { text: '夜', isCjk: true },
+      { text: ' ', isCjk: false },
+      { text: '空', isCjk: true },
+      { text: 'の', isCjk: true },
+      { text: '!', isCjk: false },
+    ];
+    expect(extractMergedDragWord(tokens, 0, 2)).toBe('夜空');
+    expect(extractMergedDragWord(tokens, 2, 0)).toBe('夜空');
+    expect(extractMergedDragWord(tokens, 0, 4)).toBe('夜空の');
+  });
+
+  it('skips lines that already have translations', async () => {
+    const parsed = parseLyrics('[00:10.00]从前的故事');
+    parsed.lines[0].translation = 'Kisah dari masa lalu';
+    const result = await translateLyricLines(parsed.lines, 'id');
+    expect(result[0].translation).toBe('Kisah dari masa lalu');
+  });
+
+  it('merges decks with balanced song distribution and preserves reviewed progress', () => {
+    const now = 1000;
+    const deckA = {
+      id: 'dA',
+      songId: 'sA',
+      title: 'Lagu A',
+      songTitle: 'Lagu A',
+      artist: 'Artis A',
+      mode: 'vocab' as const,
+      createdAt: now,
+    };
+    const deckB = {
+      id: 'dB',
+      songId: 'sB',
+      title: 'Lagu B',
+      songTitle: 'Lagu B',
+      artist: 'Artis B',
+      mode: 'vocab' as const,
+      createdAt: now,
+    };
+
+    const mkCard = (id: string, deckId: string, songId: string, targetText: string, reps = 0) => ({
+      id,
+      deckId,
+      songId,
+      mode: 'vocab' as const,
+      targetText,
+      pinyin: '',
+      definitions: [],
+      lineText: `${targetText}...`,
+      lineIndex: 0,
+      videoId: `vid_${songId}`,
+      startTime: 0,
+      endTime: 4,
+      dueAt: now,
+      createdAt: now,
+      srsData: { reps, state: reps > 0 ? 2 : 0 },
+    });
+
+    const cards = [
+      // 4 shared duplicate words (none reviewed except '说' in sB)
+      mkCard('c1', 'dA', 'sA', '我', 0),
+      mkCard('c2', 'dB', 'sB', '我', 0),
+      mkCard('c3', 'dA', 'sA', '你', 0),
+      mkCard('c4', 'dB', 'sB', '你', 0),
+      mkCard('c5', 'dA', 'sA', '的', 0),
+      mkCard('c6', 'dB', 'sB', '的', 0),
+      mkCard('c7', 'dA', 'sA', '说', 0),
+      mkCard('c8', 'dB', 'sB', '说', 3),
+    ];
+
+    const res = mergeDecksBalanced({
+      decksToMerge: [deckA, deckB],
+      cards,
+      rng: () => 0,
+    });
+
+    expect(res.stats.totalInputCards).toBe(8);
+    expect(res.stats.uniqueCards).toBe(4);
+    expect(res.stats.duplicatesRemoved).toBe(4);
+    // '说' must preserve the reviewed card from sB
+    const shuoCard = res.mergedCards.find((c) => c.targetText === '说');
+    expect(shuoCard?.songId).toBe('sB');
+    expect(shuoCard?.srsData.reps).toBe(3);
+    // Both songs must be balanced (2 cards each)
+    expect(res.stats.countBySong['sA']).toBe(2);
+    expect(res.stats.countBySong['sB']).toBe(2);
+  });
+
+  it('detects verbose stale fallback glosses and keeps offline gloss concise', async () => {
+    expect(
+      isStaleFallbackTranslation(
+        'Bacaan Kana: ぴぽ (pipo) · Bacaan Kana: ぴぽ (pipo) · Bacaan Kana: ぴぽ (pipo)'
+      )
+    ).toBe(true);
+    expect(
+      isStaleFallbackTranslation(
+        'to hear · I · indicates possessive · addition · ring · good · friend'
+      )
+    ).toBe(true);
+    expect(isStaleFallbackTranslation('Kisah dari masa lalu')).toBe(false);
+
+    const jpAdapter = createJapaneseAdapter(
+      {
+        聞く: [['きく', ['to hear', 'to listen']]],
+        私: [['わたし', ['I', 'me']]],
+        の: [['の', ['indicates possessive']]],
+        友達: [['ともだち', ['friend', 'companion']]],
+      },
+      {}
+    );
+    const parsed = parseLyrics('[00:05.00]ぴぽ ぴぽ\n[00:08.00]聞く私の友達', (t) =>
+      jpAdapter.tokenize(t)
+    );
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (() => Promise.reject(new Error('offline'))) as typeof fetch;
+    try {
+      const translated = await translateLyricLines(parsed.lines, 'id', jpAdapter, 'ja');
+      expect(translated[0].translation).toBeUndefined();
+      expect(translated[1].translation).toBe('hear · I · -nya · friend');
+      expect(translated[1].translation).not.toContain('indicates possessive');
+      expect(translated[1].translation).not.toContain('Bacaan Kana');
+      expect(translated[1].translationIsFallback).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('M9: Web Audio Graph DSP & Acoustic Melody Detection', () => {
+  it('maps FFT bins logarithmically across bass, vocal-mid, and treble bands and gates silence', () => {
+    const sampleRate = 48000;
+    const fftSize = 1024;
+    const binHz = sampleRate / fftSize; // 46.875 Hz/bin
+    const bands = buildLogBandBins(16, sampleRate, fftSize);
+    expect(bands).toHaveLength(16);
+
+    const freqBins = new Uint8Array(fftSize / 2);
+    const timeBins = new Uint8Array(fftSize).fill(128);
+
+    // 1. Digital silence stays quiet with zero RMS
+    const silentSample = analyzeFrequencyBuffers(freqBins, timeBins, bands, sampleRate, fftSize);
+    expect(silentSample.isAudible).toBe(false);
+    expect(silentSample.rms).toBe(0);
+    expect(Math.max(...silentSample.bars)).toBe(0);
+
+    // 2. Simulate active 1 kHz vocal tone + sine PCM deflection
+    const vocalBin = Math.round(1000 / binHz);
+    freqBins[vocalBin] = 240;
+    for (let i = 0; i < timeBins.length; i++) {
+      timeBins[i] = Math.round(128 + 60 * Math.sin(i * 0.2));
+    }
+    const vocalSample = analyzeFrequencyBuffers(freqBins, timeBins, bands, sampleRate, fftSize);
+    expect(vocalSample.isAudible).toBe(true);
+    expect(vocalSample.midVocal).toBeGreaterThan(vocalSample.bass);
+    expect(vocalSample.midVocal).toBeGreaterThan(vocalSample.treble);
+
+    // 3. Pure ~95 Hz bass spike emphasizes left low-band bars over highs
+    freqBins.fill(0);
+    freqBins[Math.round(95 / binHz)] = 245;
+    const bassSample = analyzeFrequencyBuffers(freqBins, timeBins, bands, sampleRate, fftSize);
+    expect(bassSample.bass).toBeGreaterThan(bassSample.midVocal);
+    expect(bassSample.bars[1]).toBeGreaterThan(bassSample.bars[14]);
+  });
+
+  it('uses live Audio Graph vocal dips to detect short interludes accurately and hold sustained vocals', () => {
+    const parsed = parseLyrics(`[00:10.00]一二三\n[00:17.50]四五六\n[00:35.00]最后`);
+
+    // 7.5s gap between line 0 (10s) and line 1 (17.5s): heuristic alone doesn't enter interlude (< 10.5s)
+    const noAudio = getLyricPlaybackState(parsed.lines, 14.0, parsed.syncLevel, 60);
+    expect(noAudio.inMelody).toBe(false);
+    expect(noAudio.activeIndex).toBe(0);
+
+    // With live Audio Graph detecting sustained post-vocal drop >= 0.65s -> switches smoothly to interlude!
+    const withDrop = getLyricPlaybackState(parsed.lines, 14.0, parsed.syncLevel, 60, {
+      isConnected: true,
+      isPlaying: true,
+      isAudible: true,
+      midVocal: 0.12,
+      vocalQuietSec: 0.9,
+    });
+    expect(withDrop.inMelody).toBe(true);
+    expect(withDrop.melodyKind).toBe('interlude');
+    expect(withDrop.acousticTriggered).toBe(true);
+    expect(withDrop.nextLineIndex).toBe(1);
+
+    // Long gap between line 1 (17.5s) and line 2 (35s): if singer sustains high midVocal, hold lyric line slightly past heuristic estVocal
+    const sustained = getLyricPlaybackState(parsed.lines, 22.0, parsed.syncLevel, 60, {
+      isConnected: true,
+      isPlaying: true,
+      isAudible: true,
+      midVocal: 0.68,
+      vocalQuietSec: 0.05,
+    });
+    expect(sustained.inMelody).toBe(false);
+    expect(sustained.activeIndex).toBe(1);
+  });
+});
+
+describe('M10: Multi-Source Web Lyrics Fallback (LRCLIB + iTunes + Lyrics.ovh)', () => {
+  it('resolves canonical iTunes catalog metadata to recover synced LRCLIB lyrics and falls back to Lyrics.ovh', async () => {
+    const urls = buildWebLyricsSearchUrls('Jay Chou - Qing Tian (Official MV)', 'Jay Chou - Topic');
+    expect(urls.lrcGoogleUrl).toContain('google.com/search?q=');
+    expect(urls.lrcGoogleUrl).toContain('lrc');
+    expect(urls.lyricsGoogleUrl).toContain('lyrics');
+
+    const origFetch = globalThis.fetch;
+    try {
+      // Scenario A: Raw romanized query misses LRCLIB -> iTunes returns CJK canonical metadata -> LRCLIB /get returns synced LRC!
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('https://lrclib.net/api/search')) {
+          const parsedUrl = new URL(url);
+          const q = `${parsedUrl.searchParams.get('track_name') ?? ''} ${parsedUrl.searchParams.get('artist_name') ?? ''} ${parsedUrl.searchParams.get('q') ?? ''}`;
+          if (q.includes('晴天')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  id: 901,
+                  trackName: '晴天',
+                  artistName: '周杰倫',
+                  duration: 270,
+                  syncedLyrics: '[00:28.00]故事的小黄花',
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          return new Response('[]', { status: 200 });
+        }
+        if (url.startsWith('https://lrclib.net/api/get')) {
+          const parsedUrl = new URL(url);
+          if (parsedUrl.searchParams.get('track_name') === '晴天') {
+            return new Response(
+              JSON.stringify({
+                id: 901,
+                trackName: '晴天',
+                artistName: '周杰倫',
+                duration: 270,
+                syncedLyrics: '[00:28.00]故事的小黄花',
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response('Not Found', { status: 404 });
+        }
+        if (url.startsWith('https://itunes.apple.com/search')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  trackName: '晴天',
+                  artistName: '周杰倫',
+                  trackTimeMillis: 269747,
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      }) as typeof fetch;
+
+      const recovered = await findBestLyrics('Jay Chou - Qing Tian (Official MV)', 'Cover Channel');
+      expect(recovered.bestMatch?.trackName).toBe('晴天');
+      expect(recovered.bestMatch?.syncedLyrics).toContain('[00:28.00]');
+      expect(recovered.bestMatch?.source).toBe('lrclib-itunes');
+
+      // Scenario B: Neither LRCLIB nor iTunes->LRCLIB has lyrics -> Lyrics.ovh provides plain lyrics automatically
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('https://lrclib.net/api/search')) {
+          return new Response('[]', { status: 200 });
+        }
+        if (url.startsWith('https://lrclib.net/api/get')) {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (url.startsWith('https://itunes.apple.com/search')) {
+          return new Response(
+            JSON.stringify({
+              results: [{ trackName: 'Yellow', artistName: 'Coldplay', trackTimeMillis: 266000 }],
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.startsWith('https://api.lyrics.ovh/v1/Coldplay/Yellow')) {
+          return new Response(
+            JSON.stringify({ lyrics: 'Look at the stars\nLook how they shine for you' }),
+            { status: 200 }
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      }) as typeof fetch;
+
+      const ovhFallback = await findBestLyrics('Coldplay - Yellow (Audio)', 'Coldplay');
+      expect(ovhFallback.bestMatch?.source).toBe('lyrics.ovh');
+      expect(ovhFallback.bestMatch?.plainLyrics).toContain('Look at the stars');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});

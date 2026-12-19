@@ -1,0 +1,581 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --oled-bg: #08080A;
+    --oled-card: #141417;
+    --oled-well: #1D1D22;
+    --oled-pill: #2B2B31;
+    --oled-pill-hover: #383842;
+    --oled-ink: #F8F8FA;
+    --oled-ink-muted: #9A9AA6;
+    --oled-ink-dim: #5A5A66;
+  }
+
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  body {
+    font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: #08080A;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 20px 20px;
+    color: #F8F8FA;
+    overscroll-behavior-y: contain;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2B2B31 #08080A;
+  }
+}
+
+/* Dot-Matrix LED Numerals & HUD Labels */
+.font-dotmatrix {
+  font-family: "DotGothic16", "Silkscreen", "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.font-mono-hud {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle RGB Chromatic Aberration for Dot-Matrix Numerals ONLY */
+.chromatic-digits {
+  text-shadow:
+    -0.75px 0 rgba(56, 189, 248, 0.65),
+    0.75px 0 rgba(249, 115, 22, 0.65);
+}
+
+/* Crisp CJK Sans — NEVER apply dot-matrix fonts or RGB blur to Hanzi or Pinyin */
+.hanzi-font {
+  font-family: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+.pinyin-font {
+  font-family: "Plus Jakarta Sans", Inter, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Minimalist OLED Pill Button */
+.oled-pill {
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 180ms ease;
+}
+
+.oled-pill:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Halftone Dot-Matrix Wave Sweep on Primary Pill Buttons */
+.oled-wave-btn {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.oled-wave-btn::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.85) 1.3px, transparent 1.6px),
+    radial-gradient(circle, rgba(34, 211, 238, 0.7) 1.1px, transparent 1.5px),
+    radial-gradient(circle, rgba(245, 158, 11, 0.65) 1.1px, transparent 1.5px);
+  background-size: 6px 6px, 6px 6px, 6px 6px;
+  background-position: 0 0, 1.5px 0, -1.5px 0;
+  -webkit-mask-image: linear-gradient(
+    110deg,
+    transparent 15%,
+    rgba(0, 0, 0, 0.55) 38%,
+    #000 50%,
+    rgba(0, 0, 0, 0.55) 62%,
+    transparent 85%
+  );
+  mask-image: linear-gradient(
+    110deg,
+    transparent 15%,
+    rgba(0, 0, 0, 0.55) 38%,
+    #000 50%,
+    rgba(0, 0, 0, 0.55) 62%,
+    transparent 85%
+  );
+  -webkit-mask-size: 240% 100%;
+  mask-size: 240% 100%;
+  -webkit-mask-position: 120% 0;
+  mask-position: 120% 0;
+  transition: opacity 180ms ease;
+}
+
+.oled-wave-btn:hover:not(:disabled)::before {
+  opacity: 0.48;
+  animation: btn-halftone-sweep 760ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes btn-halftone-sweep {
+  0% {
+    -webkit-mask-position: 125% 0;
+    mask-position: 125% 0;
+  }
+  100% {
+    -webkit-mask-position: -35% 0;
+    mask-position: -35% 0;
+  }
+}
+
+/* Halftone LED Dot-Matrix Edge Bleed Masks */
+.dither-dot-layer {
+  background-image: radial-gradient(circle, currentColor 1.15px, transparent 1.35px);
+  background-size: 6px 6px;
+}
+
+.dither-rim-mask {
+  -webkit-mask-image:
+    radial-gradient(ellipse 92% 86% at 50% 50%, transparent 56%, rgba(0, 0, 0, 0.7) 84%, #000 100%);
+  mask-image:
+    radial-gradient(ellipse 92% 86% at 50% 50%, transparent 56%, rgba(0, 0, 0, 0.7) 84%, #000 100%);
+}
+
+.dither-dot-matrix-mask {
+  -webkit-mask-image: radial-gradient(circle, #000 1.2px, transparent 1.45px);
+  mask-image: radial-gradient(circle, #000 1.2px, transparent 1.45px);
+  -webkit-mask-size: 6px 6px;
+  mask-size: 6px 6px;
+}
+
+/* Prismatic Conic / Linear Edge Gradients */
+.prism-aurora {
+  background: conic-gradient(
+    from 120deg at 50% 50%,
+    #22D3EE 0deg,
+    #34D399 95deg,
+    #A78BFA 195deg,
+    #A3E635 285deg,
+    #22D3EE 360deg
+  );
+}
+
+.prism-solar {
+  background: conic-gradient(
+    from 40deg at 50% 50%,
+    #F59E0B 0deg,
+    #F97316 95deg,
+    #EF4444 185deg,
+    #3B82F6 275deg,
+    #F59E0B 360deg
+  );
+}
+
+.prism-spectrum {
+  background: conic-gradient(
+    from 200deg at 50% 50%,
+    #3B82F6 0deg,
+    #2DD4BF 120deg,
+    #818CF8 240deg,
+    #3B82F6 360deg
+  );
+}
+
+.prism-again {
+  background: radial-gradient(circle at 50% 50%, #FF455E, #EF4444 65%, #FB7185);
+}
+
+.prism-hard {
+  background: radial-gradient(circle at 50% 50%, #FFA524, #F59E0B 65%, #F97316);
+}
+
+.prism-good {
+  background: radial-gradient(circle at 50% 50%, #34D399, #10B981 65%, #22D3EE);
+}
+
+.prism-easy {
+  background: radial-gradient(circle at 50% 50%, #38BDF8, #22D3EE 65%, #818CF8);
+}
+
+/* Keyframes */
+@keyframes dither-breathe {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes dither-breathe-vivid {
+  0%, 100% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes matrix-dissolve {
+  0% {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateY(6px) skewX(-1.5deg);
+    text-shadow: -3.5px 0 rgba(56, 189, 248, 0.85), 3.5px 0 rgba(249, 115, 22, 0.85);
+  }
+  45% {
+    opacity: 0.85;
+    filter: blur(1.6px);
+    transform: translateY(1.5px) skewX(0.6deg);
+    text-shadow: -1.5px 0 rgba(56, 189, 248, 0.55), 1.5px 0 rgba(249, 115, 22, 0.55);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0) skewX(0deg);
+    text-shadow: none;
+  }
+}
+
+@keyframes digit-settle {
+  0% {
+    opacity: 0.55;
+    transform: translateY(-2px);
+    filter: blur(1.5px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes modal-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes item-stagger-in {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes led-dot-wave {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes pixel-check-dot {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes logo-bar-in-left {
+  0% {
+    opacity: 0;
+    transform: translateX(-14px) scaleX(0.35);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scaleX(1);
+  }
+}
+
+@keyframes logo-bar-in-right {
+  0% {
+    opacity: 0;
+    transform: translateX(14px) scaleX(0.35);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scaleX(1);
+  }
+}
+
+@keyframes logo-cyan-glow {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.2);
+    filter: drop-shadow(0 0 0px rgba(34, 211, 238, 0));
+  }
+  65% {
+    opacity: 1;
+    transform: scaleX(1.04);
+    filter: drop-shadow(0 0 12px rgba(34, 211, 238, 0.95));
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+    filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.55));
+  }
+}
+
+.animate-logo-left {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: logo-bar-in-left 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-logo-right {
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: logo-bar-in-right 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-logo-cyan {
+  transform-box: fill-box;
+  transform-origin: center center;
+  animation: logo-cyan-glow 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Seamless Directional Tab Transitions (fill-mode: backwards so position:sticky never breaks) */
+@keyframes tab-enter-from-right {
+  0% {
+    opacity: 0;
+    transform: translateX(16px) scale(0.994);
+    filter: blur(2.5px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+@keyframes tab-enter-from-left {
+  0% {
+    opacity: 0;
+    transform: translateX(-16px) scale(0.994);
+    filter: blur(2.5px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+@keyframes tab-enter-fade {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-tab-right {
+  animation: tab-enter-from-right 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-tab-left {
+  animation: tab-enter-from-left 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-tab-fade {
+  animation: tab-enter-fade 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* One-time Up-to-Down Opening Intro Parallax */
+@keyframes intro-parallax-header {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes intro-parallax-hero {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -28px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes intro-parallax-lower {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -48px, 0) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes splash-exit-down {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0);
+  }
+}
+
+@keyframes vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-parallax-header {
+  animation: intro-parallax-header 540ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-parallax-hero {
+  animation: intro-parallax-hero 660ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-parallax-lower {
+  animation: intro-parallax-lower 760ms cubic-bezier(0.22, 1, 0.36, 1) 90ms backwards;
+}
+
+.animate-splash-exit {
+  animation: splash-exit-down 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-vinyl-spin {
+  animation: vinyl-spin 4s linear infinite;
+}
+
+@keyframes lyric-line-enter {
+  0% {
+    opacity: 0.25;
+    transform: translate3d(0, 10px, 0) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-lyric-line-enter {
+  animation: lyric-line-enter 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.accordion-row {
+  display: grid;
+  transition:
+    grid-template-rows 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 280ms ease,
+    margin 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-indicator-glide {
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.animate-dither-breathe {
+  animation: dither-breathe 4.4s ease-in-out infinite;
+}
+
+.animate-dither-vivid {
+  animation: dither-breathe-vivid 3.2s ease-in-out infinite;
+}
+
+.animate-matrix-dissolve {
+  animation: matrix-dissolve 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-digit-settle {
+  animation: digit-settle 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-modal-enter {
+  animation: modal-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-stagger-in {
+  animation: item-stagger-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-led-wave {
+  animation: led-dot-wave 1.1s ease-in-out infinite;
+}
+
+.animate-pixel-dot {
+  animation: pixel-check-dot 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Respect reduced motion only when user explicitly opts in via data attribute */
+[data-reduce-motion="true"] .animate-dither-breathe,
+[data-reduce-motion="true"] .animate-dither-vivid,
+[data-reduce-motion="true"] .animate-matrix-dissolve,
+[data-reduce-motion="true"] .animate-digit-settle,
+[data-reduce-motion="true"] .animate-modal-enter,
+[data-reduce-motion="true"] .animate-stagger-in,
+[data-reduce-motion="true"] .animate-led-wave,
+[data-reduce-motion="true"] .animate-pixel-dot,
+[data-reduce-motion="true"] .animate-logo-left,
+[data-reduce-motion="true"] .animate-logo-right,
+[data-reduce-motion="true"] .animate-logo-cyan,
+[data-reduce-motion="true"] .animate-tab-right,
+[data-reduce-motion="true"] .animate-tab-left,
+[data-reduce-motion="true"] .animate-tab-fade,
+[data-reduce-motion="true"] .animate-parallax-header,
+[data-reduce-motion="true"] .animate-parallax-hero,
+[data-reduce-motion="true"] .animate-parallax-lower,
+[data-reduce-motion="true"] .animate-splash-exit,
+[data-reduce-motion="true"] .animate-vinyl-spin,
+[data-reduce-motion="true"] .animate-lyric-line-enter,
+[data-reduce-motion="true"] .oled-wave-btn::before {
+  animation: none !important;
+}
+
+[data-reduce-motion="true"] .nav-indicator-glide,
+[data-reduce-motion="true"] .accordion-row {
+  transition: none !important;
+}
