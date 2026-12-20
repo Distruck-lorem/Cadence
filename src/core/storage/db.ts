@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { recordCloudTombstone } from '../cloud/syncMeta';
 import { STREAK_DAILY_TARGET, toLocalDateKey } from '../srs/streakEngine';
 import type {
   AppSettings,
@@ -273,7 +274,13 @@ export async function updateSettings(
 ): Promise<AppSettings> {
   const key = getSettingsKey(accountId);
   const current = await getSettings(accountId);
-  const next: AppSettings = { ...current, ...partial, id: key, accountId };
+  const next: AppSettings = {
+    ...current,
+    ...partial,
+    id: key,
+    accountId,
+    updatedAt: Date.now(),
+  };
   await db.settings.put(next);
   return next;
 }
@@ -281,7 +288,7 @@ export async function updateSettings(
 // --- Songs ---
 export async function saveSong(song: Song): Promise<void> {
   const accountId = song.accountId ?? getActiveAccountId();
-  await db.songs.put({ ...song, accountId });
+  await db.songs.put({ ...song, accountId, updatedAt: Date.now() });
 }
 
 export async function toggleSongFavorite(songId: string): Promise<Song | null> {
@@ -291,6 +298,7 @@ export async function toggleSongFavorite(songId: string): Promise<Song | null> {
     ...song,
     accountId: song.accountId ?? getActiveAccountId(),
     isFavorite: !song.isFavorite,
+    updatedAt: Date.now(),
   };
   await db.songs.put(next);
   return next;
@@ -320,6 +328,12 @@ export async function listRecentSongs(
 }
 
 export async function deleteSongAndRelated(songId: string): Promise<void> {
+  const now = Date.now();
+  const targetSong = await db.songs.get(songId);
+  const ownerId = targetSong?.accountId ?? getActiveAccountId();
+  const relatedDecks = await db.decks.where('songId').equals(songId).toArray();
+  const relatedCards = await db.cards.where('songId').equals(songId).toArray();
+
   await db.transaction('rw', db.songs, db.decks, db.cards, db.playlists, async () => {
     await db.songs.delete(songId);
     await db.decks.where('songId').equals(songId).delete();
@@ -330,11 +344,15 @@ export async function deleteSongAndRelated(songId: string): Promise<void> {
         await db.playlists.put({
           ...pl,
           songIds: pl.songIds.filter((id) => id !== songId),
-          updatedAt: Date.now(),
+          updatedAt: now,
         });
       }
     }
   });
+
+  recordCloudTombstone('songs', songId, ownerId, now);
+  for (const d of relatedDecks) recordCloudTombstone('decks', d.id, d.accountId ?? ownerId, now);
+  for (const c of relatedCards) recordCloudTombstone('cards', c.id, c.accountId ?? ownerId, now);
 }
 
 // --- Playlists ---
@@ -372,7 +390,9 @@ export async function savePlaylist(playlist: Playlist): Promise<void> {
 }
 
 export async function deletePlaylist(playlistId: string): Promise<void> {
+  const existing = await db.playlists.get(playlistId);
   await db.playlists.delete(playlistId);
+  recordCloudTombstone('playlists', playlistId, existing?.accountId ?? getActiveAccountId());
 }
 
 export async function toggleSongInPlaylist(
@@ -398,15 +418,21 @@ export async function listDecks(accountId = getActiveAccountId()): Promise<Deck[
 }
 
 export async function saveDeck(deck: Deck): Promise<void> {
-  await db.decks.put({ ...deck, accountId: deck.accountId ?? getActiveAccountId() });
+  await db.decks.put({
+    ...deck,
+    accountId: deck.accountId ?? getActiveAccountId(),
+    updatedAt: Date.now(),
+  });
 }
 
 export async function saveDeckWithCards(deck: Deck, cards: Flashcard[]): Promise<void> {
+  const now = Date.now();
   const accountId = deck.accountId ?? getActiveAccountId();
-  const scopedDeck: Deck = { ...deck, accountId };
+  const scopedDeck: Deck = { ...deck, accountId, updatedAt: now };
   const scopedCards: Flashcard[] = cards.map((c) => ({
     ...c,
     accountId: c.accountId ?? accountId,
+    updatedAt: now,
   }));
   await db.transaction('rw', db.decks, db.cards, async () => {
     await db.decks.put(scopedDeck);
@@ -415,10 +441,18 @@ export async function saveDeckWithCards(deck: Deck, cards: Flashcard[]): Promise
 }
 
 export async function deleteDeckAndCards(deckId: string): Promise<void> {
+  const now = Date.now();
+  const existingDeck = await db.decks.get(deckId);
+  const ownerId = existingDeck?.accountId ?? getActiveAccountId();
+  const relatedCards = await db.cards.where('deckId').equals(deckId).toArray();
+
   await db.transaction('rw', db.decks, db.cards, async () => {
     await db.decks.delete(deckId);
     await db.cards.where('deckId').equals(deckId).delete();
   });
+
+  recordCloudTombstone('decks', deckId, ownerId, now);
+  for (const c of relatedCards) recordCloudTombstone('cards', c.id, c.accountId ?? ownerId, now);
 }
 
 export async function replaceDecksWithMerged(params: {
@@ -426,12 +460,20 @@ export async function replaceDecksWithMerged(params: {
   mergedDeck: Deck;
   mergedCards: Flashcard[];
 }): Promise<void> {
+  const now = Date.now();
   const accountId = params.mergedDeck.accountId ?? getActiveAccountId();
-  const scopedDeck: Deck = { ...params.mergedDeck, accountId };
+  const scopedDeck: Deck = { ...params.mergedDeck, accountId, updatedAt: now };
   const scopedCards: Flashcard[] = params.mergedCards.map((c) => ({
     ...c,
     accountId: c.accountId ?? accountId,
+    updatedAt: now,
   }));
+
+  const deletedCardIds: string[] = [];
+  for (const oldId of params.sourceDeckIds) {
+    const oldCards = await db.cards.where('deckId').equals(oldId).toArray();
+    for (const c of oldCards) deletedCardIds.push(c.id);
+  }
 
   await db.transaction('rw', db.decks, db.cards, async () => {
     for (const oldId of params.sourceDeckIds) {
@@ -443,6 +485,9 @@ export async function replaceDecksWithMerged(params: {
       await db.cards.bulkPut(scopedCards);
     }
   });
+
+  for (const oldId of params.sourceDeckIds) recordCloudTombstone('decks', oldId, accountId, now);
+  for (const cid of deletedCardIds) recordCloudTombstone('cards', cid, accountId, now);
 }
 
 export async function listCardsByDeck(deckId: string): Promise<Flashcard[]> {
@@ -455,7 +500,11 @@ export async function listAllCards(accountId = getActiveAccountId()): Promise<Fl
 }
 
 export async function saveFlashcard(card: Flashcard): Promise<void> {
-  await db.cards.put({ ...card, accountId: card.accountId ?? getActiveAccountId() });
+  await db.cards.put({
+    ...card,
+    accountId: card.accountId ?? getActiveAccountId(),
+    updatedAt: Date.now(),
+  });
 }
 
 // --- Streak Calendar Logs ---

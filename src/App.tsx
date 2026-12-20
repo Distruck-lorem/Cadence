@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Disc3, Flame, Home, Layers, Loader2, Music2, Settings, Sparkles } from 'lucide-react';
+import {
+  ensureLocalCloudAccount,
+  getAccountDataCounts,
+  migrateAccountDataToCloud,
+  syncCloudData,
+} from './core/cloud/cloudSync';
+import {
+  getCloudSession,
+  isNeonConfigured,
+  signOutCloud,
+  type CloudUser,
+} from './core/cloud/neonClient';
+import { cloudAccountIdForUser, readSyncMeta } from './core/cloud/syncMeta';
 import { getLanguageAdapter } from './core/language/registry';
 import { findBestLyrics } from './core/lyrics/lrclib';
 import { detectLyricLanguage, parseLyrics, retokenizeLines } from './core/lyrics/lrcParser';
@@ -32,6 +45,7 @@ import {
   recordEasyWordCompletion,
   savePlaylist,
   saveSong,
+  setActiveAccountId,
   toggleSongFavorite,
   updateSettings,
 } from './core/storage/db';
@@ -44,7 +58,7 @@ import type {
   Song,
   UserAccount,
 } from './core/types';
-import { AccountModal } from './ui/components/AccountModal';
+import { AccountModal, type CloudSyncStatus } from './ui/components/AccountModal';
 import { BrandLogo, DotMatrixCounter, FullScreenEntrySweep } from './ui/components/DotMatrixPrimitives';
 import { MiniPlayer } from './ui/components/MiniPlayer';
 import { SaveToPlaylistModal } from './ui/components/SaveToPlaylistModal';
@@ -100,6 +114,17 @@ export function App() {
   });
   const [streakLogs, setStreakLogs] = useState<DailyStreakLog[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [localGuestItemCount, setLocalGuestItemCount] = useState(0);
+
+  const cloudUserRef = useRef<CloudUser | null>(null);
+  cloudUserRef.current = cloudUser;
+  const syncInFlightRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const lastSyncedAtRef = useRef<number>(0);
 
   const [activeSong, setActiveSong] = useState<Song | null>(null);
   const [activeDeckId, setActiveDeckId] = useState<string | null>(null);
@@ -162,6 +187,99 @@ export function App() {
     applyPlayerVolume(loadedSettings.volume ?? 100);
   }, [applyPlayerVolume]);
 
+  const refreshLocalGuestCount = useCallback(async () => {
+    const counts = await getAccountDataCounts(DEFAULT_ACCOUNT_ID);
+    setLocalGuestItemCount(
+      counts.songs + counts.decks + counts.cards + counts.playlists + counts.streakLogs
+    );
+  }, []);
+
+  const runCloudSync = useCallback(
+    async (userOverride?: CloudUser) => {
+      const targetUser = userOverride ?? cloudUserRef.current;
+      if (!targetUser || !isNeonConfigured || syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const result = await syncCloudData(targetUser);
+        lastSyncedAtRef.current = result.syncedAt;
+        setLastSyncedAt(result.syncedAt);
+        setSyncStatus('synced');
+        await reloadAllData();
+      } catch (err) {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Gagal sinkronisasi ke cloud.');
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [reloadAllData]
+  );
+
+  const scheduleCloudSync = useCallback(() => {
+    if (!cloudUserRef.current || !isNeonConfigured) return;
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      void runCloudSync();
+    }, 1200);
+  }, [runCloudSync]);
+
+  const handleCloudAuthenticated = useCallback(
+    async (user: CloudUser) => {
+      await ensureLocalCloudAccount(user);
+      setActiveAccountId(cloudAccountIdForUser(user.id));
+      cloudUserRef.current = user;
+      setCloudUser(user);
+      const meta = readSyncMeta(user.id);
+      lastSyncedAtRef.current = meta.lastSyncedAt;
+      setLastSyncedAt(meta.lastSyncedAt || null);
+      player.pause();
+      player.loadVideo(null);
+      setActiveSong(null);
+      setActiveDeckId(null);
+      setActivePlaylistId(null);
+      await refreshLocalGuestCount();
+      await reloadAllData();
+      await runCloudSync(user);
+    },
+    [player, refreshLocalGuestCount, reloadAllData, runCloudSync]
+  );
+
+  const handleCloudSignOut = useCallback(async () => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    await signOutCloud();
+    cloudUserRef.current = null;
+    setCloudUser(null);
+    setSyncStatus('idle');
+    setSyncError(null);
+    setLastSyncedAt(null);
+    lastSyncedAtRef.current = 0;
+    setActiveAccountId(DEFAULT_ACCOUNT_ID);
+    player.pause();
+    player.loadVideo(null);
+    setActiveSong(null);
+    setActiveDeckId(null);
+    setActivePlaylistId(null);
+    await reloadAllData();
+    goToRoute('home');
+  }, [player, reloadAllData, goToRoute]);
+
+  const handleMigrateLocalToCloud = useCallback(async () => {
+    const user = cloudUserRef.current;
+    if (!user) return;
+    await migrateAccountDataToCloud(DEFAULT_ACCOUNT_ID, cloudAccountIdForUser(user.id));
+    await reloadAllData();
+    await runCloudSync(user);
+    await refreshLocalGuestCount();
+  }, [reloadAllData, runCloudSync, refreshLocalGuestCount]);
+
   const handleAccountChanged = useCallback(async () => {
     player.pause();
     player.loadVideo(null);
@@ -170,16 +288,18 @@ export function App() {
     setActivePlaylistId(null);
     setImportedPlaylistFocusId(null);
     await reloadAllData();
+    scheduleCloudSync();
     goToRoute('home');
-  }, [player, reloadAllData, goToRoute]);
+  }, [player, reloadAllData, scheduleCloudSync, goToRoute]);
 
   const handleRecordEasyWord = useCallback(
     async (targetText: string) => {
       await recordEasyWordCompletion(targetText, new Date(), activeAccount.id);
       const nextLogs = await listStreakLogs(activeAccount.id);
       setStreakLogs(nextLogs);
+      scheduleCloudSync();
     },
-    [activeAccount.id]
+    [activeAccount.id, scheduleCloudSync]
   );
 
   const streakSummary = useMemo(() => computeStreakSummary(streakLogs), [streakLogs]);
@@ -200,16 +320,61 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void reloadAllData();
+    void (async () => {
+      if (isNeonConfigured) {
+        const session = await getCloudSession();
+        if (session?.user) {
+          await ensureLocalCloudAccount(session.user);
+          setActiveAccountId(cloudAccountIdForUser(session.user.id));
+          cloudUserRef.current = session.user;
+          setCloudUser(session.user);
+          const meta = readSyncMeta(session.user.id);
+          lastSyncedAtRef.current = meta.lastSyncedAt;
+          setLastSyncedAt(meta.lastSyncedAt || null);
+          await refreshLocalGuestCount();
+          await reloadAllData();
+          void runCloudSync(session.user);
+          return;
+        }
+      }
+      await refreshLocalGuestCount();
+      await reloadAllData();
+    })();
     void ensureTtsVoices();
     void ensureDictReady('zh').catch((err) => {
       setDictStatus(err instanceof Error ? err.message : 'Gagal memuat kamus lokal.');
     });
-  }, [reloadAllData, ensureDictReady]);
+  }, [reloadAllData, ensureDictReady, refreshLocalGuestCount, runCloudSync]);
+
+  // Auto-sync when coming back online or refocusing the app (phone/desktop switch)
+  useEffect(() => {
+    const handleOnline = () => {
+      if (cloudUserRef.current) void runCloudSync();
+    };
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        cloudUserRef.current &&
+        Date.now() - lastSyncedAtRef.current > 30_000
+      ) {
+        void runCloudSync();
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, [runCloudSync]);
 
   const handleUpdateSettings = async (partial: Partial<Omit<AppSettings, 'id'>>) => {
     const next = await updateSettings(partial);
     setSettings(next);
+    scheduleCloudSync();
   };
 
   const handleToggleFavorite = useCallback(
@@ -218,8 +383,9 @@ export function App() {
       if (!updated) return;
       setActiveSong((curr) => (curr?.id === songId ? { ...curr, isFavorite: updated.isFavorite } : curr));
       await reloadAllData();
+      scheduleCloudSync();
     },
-    [reloadAllData]
+    [reloadAllData, scheduleCloudSync]
   );
 
   const ensureSongTranslated = useCallback(
@@ -247,8 +413,9 @@ export function App() {
       await saveSong(updated);
       setActiveSong((curr) => (curr?.id === updated.id ? updated : curr));
       await reloadAllData();
+      scheduleCloudSync();
     },
-    [reloadAllData]
+    [reloadAllData, scheduleCloudSync]
   );
 
   const handleOpenYouTubeLink = async (rawUrl: string) => {
@@ -320,6 +487,7 @@ export function App() {
     player.loadVideo(videoId, true);
     goToRoute('studio');
     await reloadAllData();
+    scheduleCloudSync();
     void ensureSongTranslated(newSong);
   };
 
@@ -409,6 +577,7 @@ export function App() {
     }
 
     await reloadAllData();
+    scheduleCloudSync();
     goToRoute('playlists');
   };
 
@@ -834,15 +1003,35 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => setShowAccountModal(true)}
-              title={`Akun: ${activeAccount.name} · Easy hari ini ${streakSummary.todayEasyCount}/${STREAK_DAILY_TARGET}`}
+              onClick={() => {
+                void refreshLocalGuestCount();
+                setShowAccountModal(true);
+              }}
+              title={
+                cloudUser
+                  ? `Akun Cloud: ${cloudUser.email} · Easy hari ini ${streakSummary.todayEasyCount}/${STREAK_DAILY_TARGET}`
+                  : `Mode Lokal: ${activeAccount.name} · Klik untuk Masuk/Daftar Akun Cloud`
+              }
               className="oled-pill inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#141417] py-1 pl-1.5 pr-2.5 text-xs font-medium text-[#F8F8FA] hover:border-white/[0.16] hover:bg-[#2B2B31]"
             >
-              <span
-                style={{ borderColor: activeAccount.accentColor || '#22D3EE' }}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border bg-[#1D1D22] text-xs"
-              >
-                {activeAccount.avatar}
+              <span className="relative flex h-6 w-6 shrink-0 items-center justify-center">
+                <span
+                  style={{ borderColor: activeAccount.accentColor || '#22D3EE' }}
+                  className="flex h-6 w-6 items-center justify-center rounded-full border bg-[#1D1D22] text-xs"
+                >
+                  {activeAccount.avatar}
+                </span>
+                {cloudUser && (
+                  <span
+                    className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[#141417] ${
+                      syncStatus === 'syncing'
+                        ? 'bg-[#22D3EE]'
+                        : syncStatus === 'error'
+                          ? 'bg-[#F59E0B]'
+                          : 'bg-[#34D399]'
+                    }`}
+                  />
+                )}
               </span>
               <span className="hidden max-w-[84px] truncate md:inline">{activeAccount.name}</span>
               <span
@@ -978,6 +1167,7 @@ export function App() {
                 await deleteSongAndRelated(id);
                 if (activeSong?.id === id) setActiveSong(null);
                 await reloadAllData();
+                scheduleCloudSync();
               }}
               onStartReviewAll={() => void handleStartReviewAll()}
               onStartReviewDeck={(id) => void handleStartReviewDeck(id, false)}
@@ -1000,8 +1190,12 @@ export function App() {
                 await deleteSongAndRelated(id);
                 if (activeSong?.id === id) setActiveSong(null);
                 await reloadAllData();
+                scheduleCloudSync();
               }}
-              onChanged={reloadAllData}
+              onChanged={async () => {
+                await reloadAllData();
+                scheduleCloudSync();
+              }}
             />
           )}
 
@@ -1014,8 +1208,12 @@ export function App() {
               onDeleteDeck={async (id) => {
                 await deleteDeckAndCards(id);
                 await reloadAllData();
+                scheduleCloudSync();
               }}
-              onMergedDecks={reloadAllData}
+              onMergedDecks={async () => {
+                await reloadAllData();
+                scheduleCloudSync();
+              }}
             />
           )}
 
@@ -1034,12 +1232,17 @@ export function App() {
               onSongUpdated={(updated) => {
                 setActiveSong(updated);
                 void reloadAllData();
+                scheduleCloudSync();
               }}
               onDeckCreated={async (deckId) => {
                 await reloadAllData();
+                scheduleCloudSync();
                 await handleStartReviewDeck(deckId, false);
               }}
-              onCardSaved={reloadAllData}
+              onCardSaved={async () => {
+                await reloadAllData();
+                scheduleCloudSync();
+              }}
               onToggleFavorite={handleToggleFavorite}
               onSaveToPlaylist={(s) => setPlaylistTargetSong(s)}
               isInAnyPlaylist={playlists.some((pl) => pl.songIds.includes(activeSong.id))}
@@ -1095,6 +1298,7 @@ export function App() {
               }}
               onCardReviewed={async () => {
                 await reloadAllData();
+                scheduleCloudSync();
               }}
               todayEasyCount={streakSummary.todayEasyCount}
               onRecordEasyWord={handleRecordEasyWord}
@@ -1182,19 +1386,32 @@ export function App() {
         <SaveToPlaylistModal
           song={playlistTargetSong}
           playlists={playlists}
-          onChanged={reloadAllData}
+          onChanged={async () => {
+            await reloadAllData();
+            scheduleCloudSync();
+          }}
           onClose={() => setPlaylistTargetSong(null)}
         />
       )}
 
       {showAccountModal && (
         <AccountModal
+          isNeonConfigured={isNeonConfigured}
+          cloudUser={cloudUser}
+          syncStatus={syncStatus}
+          lastSyncedAt={lastSyncedAt}
+          syncError={syncError}
+          localGuestItemCount={localGuestItemCount}
           accounts={accounts}
           activeAccount={activeAccount}
           streakLogs={streakLogs}
           songsCount={songs.length}
           decksCount={decks.length}
           cardsCount={cards.length}
+          onCloudAuthenticated={handleCloudAuthenticated}
+          onCloudSignOut={handleCloudSignOut}
+          onManualSync={() => runCloudSync()}
+          onMigrateLocalToCloud={handleMigrateLocalToCloud}
           onAccountChanged={handleAccountChanged}
           onClose={() => setShowAccountModal(false)}
         />
@@ -1206,7 +1423,10 @@ export function App() {
           dictReady={dictReady}
           jaDictReady={jaDictReady}
           onUpdateSettings={handleUpdateSettings}
-          onDataImported={reloadAllData}
+          onDataImported={async () => {
+            await reloadAllData();
+            scheduleCloudSync();
+          }}
           onClose={() => setShowSettings(false)}
         />
       )}

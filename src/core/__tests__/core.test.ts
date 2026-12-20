@@ -3,6 +3,7 @@ import {
   analyzeFrequencyBuffers,
   buildLogBandBins,
 } from '../audio/audioGraphService';
+import { mergeEntityCollections, mergeStreakLogs } from '../cloud/syncMerge';
 import { buildDeckCandidates, createDeckAndCardsFromCandidates } from '../deck-builder/deckBuilder';
 import { mergeDecksBalanced } from '../deck-builder/deckMerger';
 import { createJapaneseAdapter } from '../language/japaneseAdapter';
@@ -672,5 +673,71 @@ describe('M10: Multi-Source Web Lyrics Fallback (LRCLIB + iTunes + Lyrics.ovh)',
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+describe('M11: Cloud Auth & Cross-Device Sync Merge', () => {
+  it('applies Last-Write-Wins and soft-delete tombstones across devices', () => {
+    const res = mergeEntityCollections({
+      localItems: [
+        { id: 's1', title: 'Local Newer', updatedAt: 200 },
+        { id: 's2', title: 'Local Older', updatedAt: 100 },
+        { id: 's3', title: 'Local Only', updatedAt: 150 },
+        { id: 's4', title: 'Should Delete', updatedAt: 100 },
+      ],
+      remoteRows: [
+        { id: 's1', data: { id: 's1', title: 'Remote Older', updatedAt: 100 }, updated_at: 100, deleted: false },
+        { id: 's2', data: { id: 's2', title: 'Remote Newer', updatedAt: 300 }, updated_at: 300, deleted: false },
+        { id: 's4', data: { id: 's4', title: 'Deleted', updatedAt: 250 }, updated_at: 250, deleted: true },
+        { id: 's5', data: { id: 's5', title: 'Phone Song', updatedAt: 180 }, updated_at: 180, deleted: false },
+        { id: 's6', data: { id: 's6', title: 'Old Remote', updatedAt: 120 }, updated_at: 120, deleted: false },
+      ],
+      localTombstones: { s6: 220 },
+      getLocalUpdatedAt: (x) => x.updatedAt,
+      stampAccountId: (x) => ({ ...x }),
+    });
+
+    expect(res.toPutLocal.map((x) => x.id).sort()).toEqual(['s2', 's5']);
+    expect(res.toDeleteLocal).toEqual(['s4']);
+    expect(res.toUpsertRemote.map((r) => `${r.id}:${r.deleted}`).sort()).toEqual([
+      's1:false',
+      's3:false',
+      's6:true',
+    ]);
+  });
+
+  it('unions unique Easy words across laptop and phone to activate streak accurately', () => {
+    const dateKey = '2026-12-20';
+    const merged = mergeStreakLogs({
+      accountId: 'cloud_u1',
+      localLogs: [
+        {
+          id: `cloud_u1_${dateKey}`,
+          accountId: 'cloud_u1',
+          dateKey,
+          words: ['w1', 'w2', 'w3', 'w4', 'w5', 'w6'],
+          updatedAt: 100,
+        },
+      ],
+      remoteRows: [
+        {
+          date_key: dateKey,
+          data: {
+            id: `cloud_u1_${dateKey}`,
+            accountId: 'cloud_u1',
+            dateKey,
+            words: ['w5', 'w6', 'w7', 'w8', 'w9', 'w10'],
+            updatedAt: 200,
+          },
+          updated_at: 200,
+        },
+      ],
+    });
+
+    expect(merged.toPutLocal).toHaveLength(1);
+    expect(merged.toPutLocal[0].words).toHaveLength(10);
+    expect(merged.toPutLocal[0].completedAt).toBeDefined();
+    expect(merged.toUpsertRemote).toHaveLength(1);
+    expect(merged.toUpsertRemote[0].data.words).toHaveLength(10);
   });
 });

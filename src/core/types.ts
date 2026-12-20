@@ -21,6 +21,9 @@ export interface LyricLine {
 export interface UserAccount {
   id: string;
   name: string;
+  email?: string;
+  isCloud?: boolean;
+  cloudUserId?: string;
   avatar: string;
   accentColor: string;
   createdAt: number;
@@ -54,6 +57,7 @@ export interface Song {
   isFavorite?: boolean;
   createdAt: number;
   lastOpenedAt: number;
+  updatedAt?: number;
 }
 
 export interface CharComponent {
@@ -103,6 +107,7 @@ export interface Deck {
   mode: DeckMode;
   language?: 'zh' | 'ja';
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface Playlist {
@@ -133,6 +138,7 @@ export interface Flashcard {
   endTime: number;
   dueAt: number;
   createdAt: number;
+  updatedAt?: number;
   srsData: Record<string, unknown>;
 }
 
@@ -145,6 +151,7 @@ export interface AppSettings {
   autoPauseOnClick: boolean;
   playbackRate: number;
   volume: number;
+  updatedAt?: number;
 }
 
 export interface BackupPayload {
