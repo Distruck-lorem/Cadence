@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Eye, Flame, Home, Info, Layers, Play, Square, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Clock, Eye, Flame, Home, Info, Layers, Play, Square, Volume2, VolumeX } from 'lucide-react';
 import { getLanguageAdapter, getScriptLabel, getTtsLang } from '../../core/language/registry';
 import {
   isStaleFallbackTranslation,
@@ -7,7 +7,9 @@ import {
   translatePhrase,
 } from '../../core/lyrics/translator';
 import {
+  SHORT_TERM_MAX_MS,
   applyCardRating,
+  formatCountdown,
   getCardPhase,
   previewRatingIntervals,
   type AnkiPhase,
@@ -30,6 +32,7 @@ import {
 interface FlashcardPageProps {
   deck: Deck | null;
   queue: Flashcard[];
+  waitingQueue?: Flashcard[];
   songs?: Song[];
   isPlaying: boolean;
   currentTime: number;
@@ -85,6 +88,7 @@ function getCardStateLabel(card: Flashcard): {
 export const FlashcardPage: React.FC<FlashcardPageProps> = ({
   deck,
   queue,
+  waitingQueue = [],
   songs,
   isPlaying,
   currentTime,
@@ -101,8 +105,12 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
   onGoHome,
   miniPlayerSlot,
 }) => {
-  const [sessionQueue, setSessionQueue] = useState<Flashcard[]>(() => queue);
-  const [index, setIndex] = useState(0);
+  const [activeQueue, setActiveQueue] = useState<Flashcard[]>(() => queue);
+  const [waitingCards, setWaitingCards] = useState<Flashcard[]>(() =>
+    [...waitingQueue].sort((a, b) => a.dueAt - b.dueAt)
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const hydratedRef = useRef(queue.length > 0 || waitingQueue.length > 0);
   const [revealed, setRevealed] = useState(false);
   const [inspectedDetail, setInspectedDetail] = useState<WordDetail | null>(null);
   const [inspectedSpan, setInspectedSpan] = useState<{
@@ -120,12 +128,39 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
 
   // If FlashcardPage mounted while parent queue was still hydrating, populate once while untouched
   useEffect(() => {
-    if (sessionQueue.length === 0 && queue.length > 0 && index === 0 && sessionReviewed === 0) {
-      setSessionQueue(queue);
+    if (hydratedRef.current || sessionReviewed > 0) return;
+    if (queue.length > 0 || waitingQueue.length > 0) {
+      hydratedRef.current = true;
+      setActiveQueue(queue);
+      setWaitingCards([...waitingQueue].sort((a, b) => a.dueAt - b.dueAt));
     }
-  }, [queue, sessionQueue.length, index, sessionReviewed]);
+  }, [queue, waitingQueue, sessionReviewed]);
 
-  const currentCard = sessionQueue[index] ?? null;
+  // Real-clock 1s timer: promote learning cards strictly when dueAt <= Date.now()
+  useEffect(() => {
+    if (waitingCards.length === 0) return;
+    const interval = window.setInterval(() => {
+      const tick = Date.now();
+      setNowMs(tick);
+      setWaitingCards((prev) => {
+        const ready = prev.filter((c) => c.dueAt <= tick);
+        if (ready.length === 0) return prev;
+        const stillWaiting = prev.filter((c) => c.dueAt > tick);
+        setActiveQueue((curr) => {
+          const existingIds = new Set(curr.map((c) => c.id));
+          const toInsert = ready.filter((c) => !existingIds.has(c.id));
+          if (toInsert.length === 0) return curr;
+          // Insert immediately after the card currently being viewed so it never interrupts mid-read
+          if (curr.length === 0) return toInsert;
+          return [curr[0], ...toInsert, ...curr.slice(1)];
+        });
+        return stillWaiting;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [waitingCards.length]);
+
+  const currentCard = activeQueue[0] ?? null;
 
   const songMatch = useMemo(
     () => (currentCard ? songs?.find((s) => s.id === currentCard.songId) : undefined),
@@ -346,35 +381,47 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
       stopTts();
       onPauseVideo();
 
-      const updated = applyCardRating(currentCard, rating);
+      const now = new Date();
+      const nowTime = now.getTime();
+      const updated = applyCardRating(currentCard, rating, now);
       await saveFlashcard(updated);
 
-      // Re-queue cards marked 'Again' into the active Learn queue so unmemorized items repeat in-session
-      if (rating === 'again') {
-        setSessionQueue((prev) => {
-          const next = [...prev];
-          next[index] = updated;
-          const insertPos = Math.min(index + 3, next.length);
-          next.splice(insertPos, 0, updated);
-          return next;
-        });
+      const remainingWaitMs = updated.dueAt - nowTime;
+      const shouldWaitInSession = remainingWaitMs > 0 && remainingWaitMs <= SHORT_TERM_MAX_MS;
+
+      setNowMs(nowTime);
+      setActiveQueue((prev) => prev.filter((c) => c.id !== currentCard.id));
+      if (shouldWaitInSession) {
+        setWaitingCards((prev) =>
+          [...prev.filter((c) => c.id !== updated.id), updated].sort((a, b) => a.dueAt - b.dueAt)
+        );
+      } else {
+        setWaitingCards((prev) => prev.filter((c) => c.id !== updated.id));
       }
 
       await onCardReviewed(updated);
       if (rating === 'easy') {
         await onRecordEasyWord?.(currentCard.targetText);
       }
-      const nextReviewed = sessionReviewed + 1;
-      setSessionReviewed(nextReviewed);
+      setSessionReviewed((n) => n + 1);
       if (rating !== 'again') setNonAgainCount((n) => n + 1);
       setElapsedSeconds(Math.max(1, Math.round((Date.now() - sessionStartRef.current) / 1000)));
       setRevealed(false);
       setInspectedDetail(null);
       setInspectedSpan(null);
-      setIndex((i) => i + 1);
     },
-    [currentCard, index, onPauseVideo, onCardReviewed, onRecordEasyWord, sessionReviewed]
+    [currentCard, onPauseVideo, onCardReviewed, onRecordEasyWord]
   );
+
+  const handlePracticeWaitingNow = useCallback((cardId?: string) => {
+    setWaitingCards((prev) => {
+      if (prev.length === 0) return prev;
+      const target = cardId ? prev.find((c) => c.id === cardId) : prev[0];
+      if (!target) return prev;
+      setActiveQueue((curr) => (curr.some((c) => c.id === target.id) ? curr : [...curr, target]));
+      return prev.filter((c) => c.id !== target.id);
+    });
+  }, []);
 
   // Keyboard shortcuts: Space/Enter to reveal; 1-4 to rate when revealed
   useEffect(() => {
@@ -396,6 +443,89 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [currentCard, revealed, inspectedDetail, handleRate]);
+
+  // Live Countdown Screen while Learning cards are waiting for their real timer (e.g. 1m / 5m / 10m)
+  if (!currentCard && waitingCards.length > 0) {
+    const soonest = waitingCards[0];
+    const remainingMs = Math.max(0, soonest.dueAt - nowMs);
+
+    return (
+      <div className="mx-auto flex h-full w-full max-w-lg items-center justify-center pb-20 sm:pb-6">
+        <div className="flex w-full flex-col items-center overflow-hidden rounded-[22px] border border-white/[0.08] bg-[#141417] px-6 py-7 text-center sm:px-8 sm:py-9">
+          <div className="inline-flex h-12 w-12 items-center justify-center rounded-full border border-[#FFA524]/35 bg-[#FFA524]/10 text-[#FFA524]">
+            <Clock className="h-6 w-6" />
+          </div>
+
+          <div className="mt-4">
+            <div className="font-dotmatrix text-xs uppercase tracking-wider text-[#FFA524]">
+              TIMER BELAJAR AKTIF
+            </div>
+            <DotMatrixCounter
+              value={formatCountdown(remainingMs)}
+              animated={false}
+              className="mt-2 text-5xl font-bold text-[#F8F8FA]"
+            />
+            <p className="mt-2 max-w-sm text-xs leading-relaxed text-[#9A9AA6]">
+              Kartu akan muncul otomatis tepat saat hitungan mundur mencapai 00:00.
+            </p>
+          </div>
+
+          <div className="mt-5 w-full space-y-2 rounded-2xl border border-white/[0.06] bg-[#1D1D22] p-3 text-left">
+            {waitingCards.slice(0, 5).map((wc, idx) => {
+              const msLeft = Math.max(0, wc.dueAt - nowMs);
+              return (
+                <div
+                  key={wc.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.05] bg-[#141417] px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#FFA524] shadow-[0_0_6px_#FFA524]" />
+                    <span className="text-[#9A9AA6]">Kartu Learn #{idx + 1}</span>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-dotmatrix font-bold text-[#FFA524]">
+                      {formatCountdown(msLeft)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handlePracticeWaitingNow(wc.id)}
+                      className="oled-pill rounded-full border border-white/[0.08] bg-[#2B2B31] px-2.5 py-0.5 text-[10px] font-medium text-[#F8F8FA] hover:border-[#FFA524]/45"
+                    >
+                      Ulangi
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {waitingCards.length > 5 && (
+              <div className="pt-1 text-center font-dotmatrix text-[10px] text-[#5A5A66]">
+                +{waitingCards.length - 5} kartu lainnya menunggu timer
+              </div>
+            )}
+          </div>
+
+          <div className="mt-6 flex w-full flex-col gap-2.5 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => handlePracticeWaitingNow()}
+              className="oled-pill inline-flex flex-1 items-center justify-center gap-2 rounded-full border border-[#FFA524]/40 bg-[#2B2B31] px-5 py-3 text-xs font-semibold text-[#F8F8FA] hover:bg-[#383842]"
+            >
+              <Play className="h-3.5 w-3.5 fill-current text-[#FFA524]" />
+              <span>Ulangi Sekarang</span>
+            </button>
+            <button
+              type="button"
+              onClick={onBack}
+              className="oled-pill inline-flex flex-1 items-center justify-center gap-2 rounded-full border border-white/[0.08] bg-[#1D1D22] px-5 py-3 text-xs font-medium text-[#9A9AA6] hover:bg-[#2B2B31] hover:text-[#F8F8FA]"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Kembali ke Decks</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Session Complete Screen
   if (!currentCard) {
@@ -488,13 +618,15 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
   const totalLineChars = Math.max(1, currentCard.lineText.length);
   const boundary = clipProgress * totalLineChars;
 
-  const remainingCounts = sessionQueue.slice(index).reduce(
+  const remainingCounts = activeQueue.reduce(
     (acc, card) => {
       acc[getCardPhase(card)] += 1;
       return acc;
     },
     { new: 0, learn: 0, review: 0 }
   );
+  const soonestWaitingMs =
+    waitingCards.length > 0 ? Math.max(0, waitingCards[0].dueAt - nowMs) : null;
 
   const isCardClipPlaying = isPlaying && activeVideoId === currentCard.videoId;
 
@@ -553,8 +685,20 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
           </span>
         </div>
 
-        {/* Anki 3-Phase Live Counters + Daily Easy Streak Goal */}
+        {/* Anki 3-Phase Live Counters + Waiting Timer + Daily Easy Streak Goal */}
         <div className="flex items-center gap-2">
+          {soonestWaitingMs !== null && (
+            <span
+              title={`${waitingCards.length} kartu sedang menunggu timer`}
+              className="inline-flex items-center gap-1 rounded-full border border-[#FFA524]/40 bg-[#FFA524]/10 px-2.5 py-1 font-dotmatrix text-[11px] font-bold text-[#FFA524]"
+            >
+              <Clock className="h-3 w-3" />
+              <span>
+                {waitingCards.length} · {formatCountdown(soonestWaitingMs)}
+              </span>
+            </span>
+          )}
+
           <span
             title={`Target streak harian: ${STREAK_DAILY_TARGET} kata unik Easy`}
             className={`hidden items-center gap-1 rounded-full border px-2.5 py-1 font-dotmatrix text-[11px] font-bold sm:inline-flex ${

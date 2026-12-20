@@ -27,6 +27,7 @@ import { isStaleFallbackTranslation, translateLyricLines } from '../lyrics/trans
 import { extractYouTubeVideoId, parseYouTubeInput } from '../player/youtube';
 import {
   applyCardRating,
+  formatCountdown,
   getAnkiPhaseStats,
   getCardPhase,
   getDueCards,
@@ -327,17 +328,50 @@ describe('M6 & M7: Deck Builder & FSRS Engine', () => {
     expect(cards.length).toBe(candidates.length);
     expect(getDueCards(cards, Date.now() + 1000).length).toBe(cards.length);
 
-    const preview = previewRatingIntervals(cards[0]);
-    expect(preview.good).toBeTruthy();
+    const baseNow = new Date(2026, 11, 21, 7, 0, 0);
+    const preview = previewRatingIntervals(cards[0], baseNow);
+    expect(preview.again).toBe('1m');
+    expect(preview.hard).toBe('5m');
+    expect(preview.good).toBe('10m');
+    expect(preview.easy).toBe('1 hr');
 
-    const reviewed = applyCardRating(cards[0], 'easy');
-    expect(reviewed.dueAt).toBeGreaterThan(cards[0].dueAt);
+    // Incremental Easy ladder: 1d -> 3d -> 7d -> 14d -> 30d
+    const easy1 = applyCardRating(cards[0], 'easy', baseNow);
     expect(getCardPhase(cards[0])).toBe('new');
+    expect(getCardPhase(easy1)).toBe('review');
+    expect(easy1.dueAt - baseNow.getTime()).toBe(1 * 86_400_000);
+    expect(previewRatingIntervals(easy1, new Date(easy1.dueAt)).easy).toBe('3 hr');
 
-    const againCard = applyCardRating(cards[0], 'again');
+    const easy2 = applyCardRating(easy1, 'easy', new Date(easy1.dueAt));
+    expect(easy2.dueAt - easy1.dueAt).toBe(3 * 86_400_000);
+    expect(previewRatingIntervals(easy2, new Date(easy2.dueAt)).easy).toBe('7 hr');
+
+    const easy3 = applyCardRating(easy2, 'easy', new Date(easy2.dueAt));
+    expect(easy3.dueAt - easy2.dueAt).toBe(7 * 86_400_000);
+    const easy4 = applyCardRating(easy3, 'easy', new Date(easy3.dueAt));
+    expect(easy4.dueAt - easy3.dueAt).toBe(14 * 86_400_000);
+    const easy5 = applyCardRating(easy4, 'easy', new Date(easy4.dueAt));
+    expect(easy5.dueAt - easy4.dueAt).toBe(30 * 86_400_000);
+
+    // Again sets an exact 1-minute real-clock timer and stays in learn phase
+    const againCard = applyCardRating(cards[0], 'again', baseNow);
     expect(getCardPhase(againCard)).toBe('learn');
+    expect(againCard.dueAt - baseNow.getTime()).toBe(60_000);
+    expect(formatCountdown(59_100)).toBe('01:00');
+    expect(formatCountdown(42_000)).toBe('00:42');
 
-    const stats = getAnkiPhaseStats([cards[0], againCard, reviewed], cards[0].dueAt);
+    // Queue order prioritizes Learn (timer expired) -> Review -> New
+    const orderedDue = getDueCards(
+      [
+        { ...cards[0], id: 'c_new', dueAt: baseNow.getTime() },
+        { ...easy1, id: 'c_rev', dueAt: baseNow.getTime() },
+        { ...againCard, id: 'c_learn', dueAt: baseNow.getTime() },
+      ],
+      baseNow.getTime()
+    );
+    expect(orderedDue.map((c) => c.id)).toEqual(['c_learn', 'c_rev', 'c_new']);
+
+    const stats = getAnkiPhaseStats([cards[0], againCard, easy1], cards[0].dueAt);
     expect(stats.all).toEqual({ new: 1, learn: 1, review: 1, total: 3 });
     expect(stats.due.new).toBe(1);
   });

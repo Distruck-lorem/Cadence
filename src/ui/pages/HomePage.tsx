@@ -18,6 +18,7 @@ interface HomePageProps {
   playlists: Playlist[];
   streakLogs: DailyStreakLog[];
   activeAccountName: string;
+  nowMs?: number;
   playEntryIntro?: boolean;
   introTriggered?: boolean;
   onOpenYouTubeLink: (url: string) => Promise<void>;
@@ -37,6 +38,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   playlists,
   streakLogs,
   activeAccountName,
+  nowMs,
   playEntryIntro = false,
   introTriggered = false,
   onOpenYouTubeLink,
@@ -58,9 +60,11 @@ export const HomePage: React.FC<HomePageProps> = ({
   const isPlaylistOnly = Boolean(detectedInput.playlistId && !detectedInput.videoId);
   const hasPlaylistWithVideo = Boolean(detectedInput.playlistId && detectedInput.videoId);
 
-  const phaseStats = useMemo(() => getAnkiPhaseStats(cards), [cards]);
+  const effectiveNowMs = nowMs ?? Date.now();
+  const phaseStats = useMemo(() => getAnkiPhaseStats(cards, effectiveNowMs), [cards, effectiveNowMs]);
   const dueCount = phaseStats.due.total;
   const totalCount = phaseStats.all.total;
+  const waitingLearnCount = Math.max(0, phaseStats.all.learn - phaseStats.due.learn);
 
   const handleImportPlaylist = async () => {
     if (!urlInput.trim()) return;
@@ -166,10 +170,12 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
               <div className="border-x border-white/[0.06] text-center" title="Baru dipelajari, belum hafal">
                 <div className="font-dotmatrix text-base font-bold text-[#FFA524]">
-                  {phaseStats.all.learn}
+                  {phaseStats.due.learn}
                 </div>
                 <div className="mt-0.5 text-[11px] font-semibold text-[#F8F8FA]">Learn</div>
-                <div className="text-[10px] text-[#5A5A66]">Masih belajar</div>
+                <div className="text-[10px] text-[#5A5A66]">
+                  {waitingLearnCount > 0 ? `${waitingLearnCount} timer` : 'Masih belajar'}
+                </div>
               </div>
               <div className="text-center" title="Mengulangi kartu yang sudah dipelajari sebelumnya">
                 <div className="font-dotmatrix text-base font-bold text-[#34D399]">
@@ -202,11 +208,15 @@ export const HomePage: React.FC<HomePageProps> = ({
 
           <button
             type="button"
-            disabled={dueCount === 0}
+            disabled={dueCount === 0 && waitingLearnCount === 0}
             onClick={onStartReviewAll}
             className="oled-pill mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border border-white/[0.1] bg-[#2B2B31] px-5 text-sm font-semibold text-[#F8F8FA] hover:border-[#22D3EE]/40 hover:bg-[#383842] disabled:cursor-not-allowed disabled:opacity-35"
           >
-            <span>Mulai Review</span>
+            <span>
+              {dueCount === 0 && waitingLearnCount > 0
+                ? `Lihat Timer (${waitingLearnCount})`
+                : 'Mulai Review'}
+            </span>
             <ArrowRight className="h-4 w-4" />
           </button>
         </DitherEdgeCard>
@@ -337,7 +347,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <div className="space-y-2.5">
               {decks.slice(0, 5).map((deck) => {
                 const deckCards = cards.filter((c) => c.deckId === deck.id);
-                const deckPhases = getAnkiPhaseStats(deckCards);
+                const deckPhases = getAnkiPhaseStats(deckCards, effectiveNowMs);
                 const deckDue = deckPhases.due.total;
                 const mastered = Math.max(0, deckCards.length - deckDue);
                 const pct = deckCards.length > 0 ? Math.round((mastered / deckCards.length) * 100) : 0;
@@ -358,8 +368,8 @@ export const HomePage: React.FC<HomePageProps> = ({
                             <span title="New" className="text-[#38BDF8]">
                               {deckPhases.due.new}
                             </span>
-                            <span title="Learn" className="text-[#FFA524]">
-                              {deckPhases.all.learn}
+                            <span title="Learn (siap sekarang)" className="text-[#FFA524]">
+                              {deckPhases.due.learn}
                             </span>
                             <span title="Review" className="text-[#34D399]">
                               {deckPhases.due.review}

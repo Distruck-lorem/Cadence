@@ -24,7 +24,7 @@ import {
   fetchYouTubePlaylistVideoIds,
   parseYouTubeInput,
 } from './core/player/youtube';
-import { getDueCards } from './core/srs/fsrsEngine';
+import { getCardPhase, getDueCards, getNextDueTimestamp } from './core/srs/fsrsEngine';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from './core/srs/streakEngine';
 import { ensureTtsVoices, stopTts } from './core/tts/ttsService';
 import {
@@ -158,6 +158,7 @@ export function App() {
   const [importedPlaylistFocusId, setImportedPlaylistFocusId] = useState<string | null>(null);
   const [practiceAllMode, setPracticeAllMode] = useState(false);
   const [reviewSessionId, setReviewSessionId] = useState(0);
+  const [clockNow, setClockNow] = useState<number>(() => Date.now());
 
   const [dictReady, setDictReady] = useState(false);
   const [jaDictReady, setJaDictReady] = useState(false);
@@ -943,7 +944,18 @@ export function App() {
     goToRoute('flashcard');
   };
 
-  const dueCountTotal = useMemo(() => getDueCards(cards).length, [cards]);
+  // Live real-clock wake-up exactly when the soonest Learn/Review card becomes due
+  useEffect(() => {
+    const nextDue = getNextDueTimestamp(cards, clockNow);
+    if (nextDue === null) return;
+    const delayMs = Math.min(Math.max(1000, nextDue - clockNow + 50), 60_000);
+    const timer = window.setTimeout(() => {
+      setClockNow(Date.now());
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [cards, clockNow]);
+
+  const dueCountTotal = useMemo(() => getDueCards(cards, clockNow).length, [cards, clockNow]);
 
   const activeDeck = useMemo(
     () => (activeDeckId ? decks.find((d) => d.id === activeDeckId) ?? null : null),
@@ -953,8 +965,16 @@ export function App() {
   const reviewQueue = useMemo(() => {
     if (route !== 'flashcard') return [];
     const scoped = activeDeckId ? cards.filter((c) => c.deckId === activeDeckId) : cards;
-    return practiceAllMode ? scoped : getDueCards(scoped);
-  }, [route, activeDeckId, cards, practiceAllMode]);
+    return practiceAllMode ? scoped : getDueCards(scoped, clockNow);
+  }, [route, activeDeckId, cards, practiceAllMode, clockNow]);
+
+  const waitingLearnCards = useMemo(() => {
+    if (route !== 'flashcard' || practiceAllMode) return [];
+    const scoped = activeDeckId ? cards.filter((c) => c.deckId === activeDeckId) : cards;
+    return scoped
+      .filter((c) => getCardPhase(c) === 'learn' && c.dueAt > clockNow)
+      .sort((a, b) => a.dueAt - b.dueAt);
+  }, [route, activeDeckId, cards, practiceAllMode, clockNow]);
 
   const showMiniPlayer = Boolean(player.videoId);
 
@@ -1285,6 +1305,7 @@ export function App() {
               playlists={playlists}
               streakLogs={streakLogs}
               activeAccountName={activeAccount.name}
+              nowMs={clockNow}
               playEntryIntro={entryIntroAllowed}
               introTriggered={playHomeEntryIntro}
               onOpenYouTubeLink={handleOpenYouTubeLink}
@@ -1335,6 +1356,7 @@ export function App() {
             <DecksPage
               decks={decks}
               cards={cards}
+              nowMs={clockNow}
               onStartReviewDeck={(id) => void handleStartReviewDeck(id, false)}
               onStartPracticeDeck={(id) => void handleStartReviewDeck(id, true)}
               onDeleteDeck={async (id) => {
@@ -1420,6 +1442,7 @@ export function App() {
               key={reviewSessionId}
               deck={activeDeck}
               queue={reviewQueue}
+              waitingQueue={waitingLearnCards}
               songs={songs}
               isPlaying={player.isPlaying}
               currentTime={player.currentTime}

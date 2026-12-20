@@ -7,6 +7,7 @@ import { MergeDecksModal } from '../components/MergeDecksModal';
 interface DecksPageProps {
   decks: Deck[];
   cards: Flashcard[];
+  nowMs?: number;
   onStartReviewDeck: (deckId: string) => void;
   onStartPracticeDeck: (deckId: string) => void;
   onDeleteDeck: (deckId: string) => Promise<void>;
@@ -16,13 +17,16 @@ interface DecksPageProps {
 export const DecksPage: React.FC<DecksPageProps> = ({
   decks,
   cards,
+  nowMs,
   onStartReviewDeck,
   onStartPracticeDeck,
   onDeleteDeck,
   onMergedDecks,
 }) => {
   const [showMergeModal, setShowMergeModal] = useState(false);
-  const globalPhases = getAnkiPhaseStats(cards);
+  const effectiveNowMs = nowMs ?? Date.now();
+  const globalPhases = getAnkiPhaseStats(cards, effectiveNowMs);
+  const globalWaitingLearn = Math.max(0, globalPhases.all.learn - globalPhases.due.learn);
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 pb-28 lg:pb-10">
@@ -45,9 +49,11 @@ export const DecksPage: React.FC<DecksPageProps> = ({
               <span className="text-[11px] text-[#9A9AA6]">New</span>
             </span>
             <span className="text-[#5A5A66]">·</span>
-            <span title="Learn (Masih belajar)" className="flex items-center gap-1">
-              <span className="font-dotmatrix font-bold text-[#FFA524]">{globalPhases.all.learn}</span>
-              <span className="text-[11px] text-[#9A9AA6]">Learn</span>
+            <span title="Learn (Siap sekarang)" className="flex items-center gap-1">
+              <span className="font-dotmatrix font-bold text-[#FFA524]">{globalPhases.due.learn}</span>
+              <span className="text-[11px] text-[#9A9AA6]">
+                Learn{globalWaitingLearn > 0 ? ` (${globalWaitingLearn}⏳)` : ''}
+              </span>
             </span>
             <span className="text-[#5A5A66]">·</span>
             <span title="Review (Ulangi sebelumnya)" className="flex items-center gap-1">
@@ -80,8 +86,9 @@ export const DecksPage: React.FC<DecksPageProps> = ({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {decks.map((deck) => {
             const deckCards = cards.filter((c) => c.deckId === deck.id);
-            const deckPhases = getAnkiPhaseStats(deckCards);
+            const deckPhases = getAnkiPhaseStats(deckCards, effectiveNowMs);
             const dueCount = deckPhases.due.total;
+            const deckWaitingLearn = Math.max(0, deckPhases.all.learn - deckPhases.due.learn);
             const masteredCount = Math.max(0, deckCards.length - dueCount);
             const filledSegs =
               deckCards.length > 0 ? Math.round((masteredCount / deckCards.length) * 12) : 0;
@@ -122,9 +129,11 @@ export const DecksPage: React.FC<DecksPageProps> = ({
                     </div>
                     <div className="border-x border-white/[0.06]">
                       <div className="font-dotmatrix text-base font-bold text-[#FFA524]">
-                        {deckPhases.all.learn}
+                        {deckPhases.due.learn}
                       </div>
-                      <div className="text-[10px] text-[#9A9AA6]">Learn</div>
+                      <div className="text-[10px] text-[#9A9AA6]">
+                        {deckWaitingLearn > 0 ? `Learn (${deckWaitingLearn}⏳)` : 'Learn'}
+                      </div>
                     </div>
                     <div>
                       <div className="font-dotmatrix text-base font-bold text-[#34D399]">
@@ -158,11 +167,11 @@ export const DecksPage: React.FC<DecksPageProps> = ({
                 <div className="mt-5 grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    disabled={dueCount === 0}
+                    disabled={dueCount === 0 && deckWaitingLearn === 0}
                     onClick={() => onStartReviewDeck(deck.id)}
                     className="oled-pill inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.1] bg-[#2B2B31] px-3 py-2 text-xs font-semibold text-[#F8F8FA] hover:border-[#22D3EE]/45 hover:bg-[#383842] disabled:cursor-not-allowed disabled:opacity-35"
                   >
-                    <span>Review</span>
+                    <span>{dueCount === 0 && deckWaitingLearn > 0 ? 'Timer' : 'Review'}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                   <button
