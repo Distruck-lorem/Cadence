@@ -26,7 +26,7 @@ import {
 } from './core/player/youtube';
 import { getDueCards } from './core/srs/fsrsEngine';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from './core/srs/streakEngine';
-import { ensureTtsVoices } from './core/tts/ttsService';
+import { ensureTtsVoices, stopTts } from './core/tts/ttsService';
 import {
   DEFAULT_ACCOUNT_ID,
   DEFAULT_SETTINGS,
@@ -64,6 +64,12 @@ import { MiniPlayer } from './ui/components/MiniPlayer';
 import { SaveToPlaylistModal } from './ui/components/SaveToPlaylistModal';
 import { SettingsModal } from './ui/components/SettingsModal';
 import { useAudioGraph } from './ui/hooks/useAudioGraph';
+import {
+  initRouteHistory,
+  pushRouteHistory,
+  syncRouteWithoutPush,
+  useRoutePopListener,
+} from './ui/hooks/useBackButtonLayer';
 import { useMediaSession } from './ui/hooks/useMediaSession';
 import { useYouTubePlayer } from './ui/hooks/useYouTubePlayer';
 import { DecksPage } from './ui/pages/DecksPage';
@@ -73,9 +79,18 @@ import { PlaylistsPage } from './ui/pages/PlaylistsPage';
 import { SongStudioPage } from './ui/pages/SongStudioPage';
 
 type PageRoute = 'home' | 'playlists' | 'studio' | 'decks' | 'flashcard';
+const VALID_ROUTES: ReadonlySet<string> = new Set([
+  'home',
+  'playlists',
+  'studio',
+  'decks',
+  'flashcard',
+]);
 
 export function App() {
   const [route, setRoute] = useState<PageRoute>('home');
+  const routeRef = useRef<PageRoute>(route);
+  routeRef.current = route;
   const [entryIntroAllowed, setEntryIntroAllowed] = useState(true);
   const [entrySweepDone, setEntrySweepDone] = useState(false);
   const desktopNavRef = useRef<HTMLElement | null>(null);
@@ -86,15 +101,19 @@ export function App() {
     visible: boolean;
   }>({ left: 0, width: 0, visible: false });
 
-  const goToRoute = useCallback((next: PageRoute) => {
-    setRoute((prev) => {
-      if (prev === next) return prev;
+  const goToRoute = useCallback((next: PageRoute, options?: { skipHistory?: boolean }) => {
+    const prev = routeRef.current;
+    if (prev !== next) {
       if (prev === 'home') {
         setEntryIntroAllowed(false);
         setEntrySweepDone(true);
       }
-      return next;
-    });
+      routeRef.current = next;
+      setRoute(next);
+      if (!options?.skipHistory) {
+        pushRouteHistory(next);
+      }
+    }
     if (typeof window !== 'undefined' && window.scrollY > 40) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -127,6 +146,8 @@ export function App() {
   const lastSyncedAtRef = useRef<number>(0);
 
   const [activeSong, setActiveSong] = useState<Song | null>(null);
+  const activeSongRef = useRef<Song | null>(null);
+  activeSongRef.current = activeSong;
   const [activeDeckId, setActiveDeckId] = useState<string | null>(null);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [activePlaylistIndex, setActivePlaylistIndex] = useState(0);
@@ -162,7 +183,29 @@ export function App() {
   });
   const audioGraph = useAudioGraph(player.isPlaying, route === 'studio');
 
-  const { setVolume: applyPlayerVolume } = player;
+  const { setVolume: applyPlayerVolume, pause: pausePlayer } = player;
+
+  useEffect(() => {
+    initRouteHistory(routeRef.current);
+  }, []);
+
+  useRoutePopListener((popped) => {
+    const candidate = VALID_ROUTES.has(popped) ? (popped as PageRoute) : 'home';
+    const target: PageRoute =
+      candidate === 'studio' && !activeSongRef.current ? 'home' : candidate;
+
+    if (routeRef.current === 'flashcard' && target !== 'flashcard') {
+      stopTts();
+      pausePlayer();
+      setFlashcardPlayerExpanded(false);
+    }
+
+    if (target !== candidate) {
+      syncRouteWithoutPush(target);
+    }
+
+    goToRoute(target, { skipHistory: true });
+  });
 
   const reloadAllData = useCallback(async () => {
     const currentAcc = await ensureActiveAccount();

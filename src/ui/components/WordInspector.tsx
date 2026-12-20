@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookmarkPlus, Check, Layers, Sparkles, Volume2, X } from 'lucide-react';
 import { getScriptLabel, getTtsLang } from '../../core/language/registry';
 import { IDS_OPERATOR_LABELS } from '../../core/language/radicals';
 import { speakMandarin } from '../../core/tts/ttsService';
 import type { CharBreakdown, WordDetail } from '../../core/types';
+import { useBackButtonLayer } from '../hooks/useBackButtonLayer';
 
 interface WordInspectorProps {
   detail: WordDetail | null;
@@ -128,6 +129,25 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
 }) => {
   const [justSaved, setJustSaved] = useState(false);
   const [speakingRate, setSpeakingRate] = useState<number | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || presentation === 'modal') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const update = () => setIsMobileViewport(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, [presentation]);
+
+  // Intercept phone/browser Back button while open as a modal or mobile bottom sheet
+  useBackButtonLayer(
+    Boolean(detail) && (presentation === 'modal' || isMobileViewport),
+    onClose,
+    'word-inspector'
+  );
 
   if (!detail) return null;
 
