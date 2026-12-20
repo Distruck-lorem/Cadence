@@ -151,6 +151,10 @@ export function App() {
   const [activeDeckId, setActiveDeckId] = useState<string | null>(null);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [activePlaylistIndex, setActivePlaylistIndex] = useState(0);
+  const [playlistRepeat, setPlaylistRepeat] = useState(false);
+  const playlistLoadSeqRef = useRef(0);
+  const playlistErrorSkipTimerRef = useRef<number | null>(null);
+  const playlistErrorSkipCountRef = useRef(0);
   const [importedPlaylistFocusId, setImportedPlaylistFocusId] = useState<string | null>(null);
   const [practiceAllMode, setPracticeAllMode] = useState(false);
   const [reviewSessionId, setReviewSessionId] = useState(0);
@@ -178,8 +182,10 @@ export function App() {
   }, []);
 
   const onPlaylistEndedRef = useRef<() => void>(() => {});
+  const onPlaylistErrorRef = useRef<(code: number) => void>(() => {});
   const player = useYouTubePlayer({
     onEnded: () => onPlaylistEndedRef.current(),
+    onError: (code) => onPlaylistErrorRef.current(code),
   });
   const audioGraph = useAudioGraph(player.isPlaying, route === 'studio');
 
@@ -657,25 +663,70 @@ export function App() {
     goToRoute('decks');
   };
 
+  const clearPlaylistErrorSkipTimer = useCallback(() => {
+    if (playlistErrorSkipTimerRef.current !== null) {
+      window.clearTimeout(playlistErrorSkipTimerRef.current);
+      playlistErrorSkipTimerRef.current = null;
+    }
+  }, []);
+
   const handleStopBackgroundPlayer = () => {
+    clearPlaylistErrorSkipTimer();
+    playlistErrorSkipCountRef.current = 0;
     player.pause();
     player.loadVideo(null);
     setActivePlaylistId(null);
   };
 
+  useEffect(() => {
+    if (player.isPlaying) {
+      playlistErrorSkipCountRef.current = 0;
+      clearPlaylistErrorSkipTimer();
+    }
+  }, [player.isPlaying, clearPlaylistErrorSkipTimer]);
+
+  useEffect(() => {
+    return () => clearPlaylistErrorSkipTimer();
+  }, [clearPlaylistErrorSkipTimer]);
+
   const openPlaylistSongAt = useCallback(
-    async (playlist: Playlist, idx: number, autoPlay = true) => {
+    async (
+      playlist: Playlist,
+      idx: number,
+      autoPlay = true,
+      navigateToStudio = true,
+      fromErrorSkip = false
+    ) => {
       const playlistSongs = playlist.songIds
         .map((id) => songs.find((s) => s.id === id))
         .filter((s): s is Song => Boolean(s));
       const target = playlistSongs[idx];
       if (!target) return;
 
+      const reqId = ++playlistLoadSeqRef.current;
+      clearPlaylistErrorSkipTimer();
+      if (!fromErrorSkip) {
+        playlistErrorSkipCountRef.current = 0;
+      }
+
+      // Trigger YouTube video switch synchronously inside the caller's stack (ENDED / tap)
+      // so mobile browsers allow uninterrupted auto-next playback.
+      const vid = target.videoId.startsWith('demo_') ? null : target.videoId;
+      setActiveSong(target);
+      setActivePlaylistId(playlist.id);
+      setActivePlaylistIndex(idx);
+      player.loadVideo(vid, Boolean(vid && autoPlay), true);
+      if (navigateToStudio) {
+        goToRoute('studio');
+      }
+
       const lang =
         target.language === 'ja' || detectLyricLanguage(target.rawLyrics, target.title) === 'ja'
           ? 'ja'
           : 'zh';
       await ensureDictReady(lang);
+      if (playlistLoadSeqRef.current !== reqId) return;
+
       const adapter = getLanguageAdapter(lang);
       const updated: Song = {
         ...target,
@@ -684,16 +735,14 @@ export function App() {
         lastOpenedAt: Date.now(),
       };
       await saveSong(updated);
-      setActiveSong(updated);
-      setActivePlaylistId(playlist.id);
-      setActivePlaylistIndex(idx);
-      const vid = updated.videoId.startsWith('demo_') ? null : updated.videoId;
-      player.loadVideo(vid, Boolean(vid && autoPlay));
-      goToRoute('studio');
+      if (playlistLoadSeqRef.current !== reqId) return;
+
+      setActiveSong((curr) => (curr?.id === updated.id ? updated : curr));
       await reloadAllData();
+      if (playlistLoadSeqRef.current !== reqId) return;
       void ensureSongTranslated(updated);
     },
-    [songs, ensureDictReady, player, reloadAllData, ensureSongTranslated, goToRoute]
+    [songs, ensureDictReady, player, reloadAllData, ensureSongTranslated, goToRoute, clearPlaylistErrorSkipTimer]
   );
 
   const activePlaylist = useMemo(
@@ -710,11 +759,51 @@ export function App() {
 
   const durationCheckedSongsRef = useRef<Set<string>>(new Set());
 
+  const getNextPlaylistIndex = useCallback(() => {
+    if (!activePlaylist || activePlaylistSongs.length === 0) return -1;
+    if (activePlaylistIndex + 1 < activePlaylistSongs.length) {
+      return activePlaylistIndex + 1;
+    }
+    if (playlistRepeat && activePlaylistSongs.length > 1) {
+      return 0;
+    }
+    return playlistRepeat ? 0 : -1;
+  }, [activePlaylist, activePlaylistSongs.length, activePlaylistIndex, playlistRepeat]);
+
+  const getPrevPlaylistIndex = useCallback(() => {
+    if (!activePlaylist || activePlaylistSongs.length === 0) return -1;
+    if (activePlaylistIndex > 0) {
+      return activePlaylistIndex - 1;
+    }
+    if (playlistRepeat && activePlaylistSongs.length > 1) {
+      return activePlaylistSongs.length - 1;
+    }
+    return playlistRepeat ? 0 : -1;
+  }, [activePlaylist, activePlaylistSongs.length, activePlaylistIndex, playlistRepeat]);
+
   onPlaylistEndedRef.current = () => {
-    if (route !== 'flashcard' && activePlaylist && activePlaylistIndex + 1 < activePlaylistSongs.length) {
-      void openPlaylistSongAt(activePlaylist, activePlaylistIndex + 1, true);
+    if (route === 'flashcard' || !activePlaylist || activePlaylistSongs.length === 0) return;
+    const nextIdx = getNextPlaylistIndex();
+    if (nextIdx >= 0) {
+      void openPlaylistSongAt(activePlaylist, nextIdx, true, false);
     }
   };
+
+  onPlaylistErrorRef.current = () => {
+    if (route === 'flashcard' || !activePlaylist || activePlaylistSongs.length <= 1) return;
+    const nextIdx = getNextPlaylistIndex();
+    if (nextIdx < 0) return;
+    if (playlistErrorSkipCountRef.current >= activePlaylistSongs.length - 1) return;
+    playlistErrorSkipCountRef.current += 1;
+    clearPlaylistErrorSkipTimer();
+    playlistErrorSkipTimerRef.current = window.setTimeout(() => {
+      playlistErrorSkipTimerRef.current = null;
+      void openPlaylistSongAt(activePlaylist, nextIdx, true, false, true);
+    }, 1800);
+  };
+
+  const canPlaylistPrev = getPrevPlaylistIndex() >= 0;
+  const canPlaylistNext = getNextPlaylistIndex() >= 0;
 
   useMediaSession({
     song: activeSong,
@@ -723,18 +812,18 @@ export function App() {
     currentTime: player.currentTime,
     duration: player.duration,
     playbackRate: player.playbackRate,
-    canPrev: Boolean(activePlaylist && activePlaylistIndex > 0),
-    canNext: Boolean(activePlaylist && activePlaylistIndex + 1 < activePlaylistSongs.length),
+    canPrev: canPlaylistPrev,
+    canNext: canPlaylistNext,
     onPlay: player.play,
     onPause: player.pause,
     onSeekTo: player.seekTo,
     onPrev:
-      activePlaylist && activePlaylistIndex > 0
-        ? () => void openPlaylistSongAt(activePlaylist, activePlaylistIndex - 1, true)
+      canPlaylistPrev && activePlaylist
+        ? () => void openPlaylistSongAt(activePlaylist, getPrevPlaylistIndex(), true, false)
         : undefined,
     onNext:
-      activePlaylist && activePlaylistIndex + 1 < activePlaylistSongs.length
-        ? () => void openPlaylistSongAt(activePlaylist, activePlaylistIndex + 1, true)
+      canPlaylistNext && activePlaylist
+        ? () => void openPlaylistSongAt(activePlaylist, getNextPlaylistIndex(), true, false)
         : undefined,
   });
 
@@ -1295,10 +1384,20 @@ export function App() {
                       name: activePlaylist.name,
                       index: activePlaylistIndex,
                       total: activePlaylistSongs.length,
-                      onPrev: () =>
-                        void openPlaylistSongAt(activePlaylist, activePlaylistIndex - 1, true),
-                      onNext: () =>
-                        void openPlaylistSongAt(activePlaylist, activePlaylistIndex + 1, true),
+                      repeat: playlistRepeat,
+                      onToggleRepeat: () => setPlaylistRepeat((v) => !v),
+                      onPrev: () => {
+                        const prevIdx = getPrevPlaylistIndex();
+                        if (prevIdx >= 0) {
+                          void openPlaylistSongAt(activePlaylist, prevIdx, true, true);
+                        }
+                      },
+                      onNext: () => {
+                        const nextIdx = getNextPlaylistIndex();
+                        if (nextIdx >= 0) {
+                          void openPlaylistSongAt(activePlaylist, nextIdx, true, true);
+                        }
+                      },
                     }
                   : null
               }

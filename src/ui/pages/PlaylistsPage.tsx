@@ -430,7 +430,7 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onOpenSong(song)}
+                              onClick={() => onPlayPlaylist(activePlaylist, idx)}
                               className="oled-pill rounded-full border border-white/[0.08] bg-[#2B2B31] px-3 py-1 text-[11px] font-medium text-[#9A9AA6] hover:text-[#F8F8FA]"
                             >
                               Studio

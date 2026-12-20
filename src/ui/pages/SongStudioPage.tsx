@@ -71,6 +71,8 @@ interface SongStudioPageProps {
     name: string;
     index: number;
     total: number;
+    repeat?: boolean;
+    onToggleRepeat?: () => void;
     onPrev: () => void;
     onNext: () => void;
   } | null;
@@ -289,6 +291,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
     setSelectedWord(null);
     setSelectedSpan(null);
     setSelectedDetail(null);
+    setLoopLine(false);
   }, [song.id]);
 
   useEffect(() => {
@@ -607,9 +610,28 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {playlistQueue.onToggleRepeat && (
+              <button
+                type="button"
+                onClick={playlistQueue.onToggleRepeat}
+                title={
+                  playlistQueue.repeat
+                    ? 'Ulangi playlist aktif (kembali ke lagu pertama)'
+                    : 'Aktifkan ulangi playlist'
+                }
+                className={`oled-pill inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                  playlistQueue.repeat
+                    ? 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]'
+                    : 'border-white/[0.08] bg-[#1D1D22] text-[#9A9AA6] hover:bg-[#2B2B31] hover:text-[#F8F8FA]'
+                }`}
+              >
+                <Repeat className="h-3 w-3" />
+                <span className="hidden sm:inline">Repeat</span>
+              </button>
+            )}
             <button
               type="button"
-              disabled={playlistQueue.index <= 0}
+              disabled={!playlistQueue.repeat && playlistQueue.index <= 0}
               onClick={playlistQueue.onPrev}
               className="oled-pill inline-flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-[#1D1D22] px-2.5 py-1 text-[11px] font-medium text-[#F8F8FA] hover:bg-[#2B2B31] disabled:opacity-35"
             >
@@ -618,7 +640,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
             </button>
             <button
               type="button"
-              disabled={playlistQueue.index >= playlistQueue.total - 1}
+              disabled={!playlistQueue.repeat && playlistQueue.index >= playlistQueue.total - 1}
               onClick={playlistQueue.onNext}
               className="oled-pill inline-flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-[#1D1D22] px-2.5 py-1 text-[11px] font-medium text-[#F8F8FA] hover:bg-[#2B2B31] disabled:opacity-35"
             >
