@@ -912,7 +912,7 @@ export function App() {
     };
   }, [route, activeSong, player.duration, ensureDictReady, reloadAllData, ensureSongTranslated]);
 
-  const handleStartReviewAll = async () => {
+  const handleStartReviewAll = useCallback(async () => {
     const due = getDueCards(cards);
     const langsNeeded = new Set<'zh' | 'ja'>(
       due.map((c) => c.language ?? songs.find((s) => s.id === c.songId)?.language ?? 'zh')
@@ -925,7 +925,20 @@ export function App() {
     const firstVideo = due[0]?.videoId;
     player.loadVideo(firstVideo && !firstVideo.startsWith('demo_') ? firstVideo : null);
     goToRoute('flashcard');
-  };
+  }, [cards, songs, ensureDictReady, player, goToRoute]);
+
+  const handledPushActionRef = useRef(false);
+  useEffect(() => {
+    if (handledPushActionRef.current || cards.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('action') === 'review') {
+      handledPushActionRef.current = true;
+      params.delete('action');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+      void handleStartReviewAll();
+    }
+  }, [cards.length, handleStartReviewAll]);
 
   const handleStartReviewDeck = async (deckId: string, practiceAll = false) => {
     setActiveDeckId(deckId);
@@ -1587,6 +1600,12 @@ export function App() {
           settings={settings}
           dictReady={dictReady}
           jaDictReady={jaDictReady}
+          cloudUser={cloudUser}
+          onOpenAccount={() => {
+            setShowSettings(false);
+            void refreshLocalGuestCount();
+            setShowAccountModal(true);
+          }}
           onUpdateSettings={handleUpdateSettings}
           onDataImported={async () => {
             await reloadAllData();

@@ -26,6 +26,11 @@ import {
 import { isStaleFallbackTranslation, translateLyricLines } from '../lyrics/translator';
 import { extractYouTubeVideoId, parseYouTubeInput } from '../player/youtube';
 import {
+  buildEveningStreakPayload,
+  buildMorningReviewPayload,
+  getLocalClockInTimezone,
+} from '../push/pushReminders';
+import {
   applyCardRating,
   formatCountdown,
   getAnkiPhaseStats,
@@ -773,5 +778,38 @@ describe('M11: Cloud Auth & Cross-Device Sync Merge', () => {
     expect(merged.toPutLocal[0].completedAt).toBeDefined();
     expect(merged.toUpsertRemote).toHaveLength(1);
     expect(merged.toUpsertRemote[0].data.words).toHaveLength(10);
+  });
+});
+
+describe('M12: Web Push Reminder Payloads & Timezone Clock', () => {
+  it('resolves subscriber local dateKey and hour accurately in IANA timezones', () => {
+    // 2026-12-24 01:15 UTC == 08:15 WIB (Asia/Jakarta, UTC+7)
+    const morningUtc = new Date('2026-12-24T01:15:00Z');
+    expect(getLocalClockInTimezone(morningUtc, 'Asia/Jakarta')).toEqual({
+      dateKey: '2026-12-24',
+      hour: 8,
+    });
+
+    // 2026-12-24 13:05 UTC == 20:05 WIB
+    const eveningUtc = new Date('2026-12-24T13:05:00Z');
+    expect(getLocalClockInTimezone(eveningUtc, 'Asia/Jakarta')).toEqual({
+      dateKey: '2026-12-24',
+      hour: 20,
+    });
+
+    // Invalid timezone falls back gracefully to Asia/Jakarta
+    expect(getLocalClockInTimezone(morningUtc, 'Invalid/Zone')).toEqual({
+      dateKey: '2026-12-24',
+      hour: 8,
+    });
+  });
+
+  it('builds morning review and evening streak payloads only when action is needed', () => {
+    expect(buildMorningReviewPayload(0)).toBeNull();
+    expect(buildMorningReviewPayload(12)?.body).toContain('12 kartu');
+
+    expect(buildEveningStreakPayload(10)).toBeNull();
+    expect(buildEveningStreakPayload(6)?.body).toContain('Sisa 4 kata');
+    expect(buildEveningStreakPayload(0)?.body).toContain('10 kata Easy');
   });
 });

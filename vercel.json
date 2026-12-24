@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/push-cron.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "cadence-push-reminders": {
+      "schedule": "0 * * * *",
+      "function": "api/push-cron"
+    }
+  }
+}
