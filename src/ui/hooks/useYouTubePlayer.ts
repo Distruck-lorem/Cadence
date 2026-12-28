@@ -46,7 +46,11 @@ export function useYouTubePlayer(options?: {
   onErrorRef.current = options?.onError;
 
   const [videoId, setVideoId] = useState<string | null>(null);
+  const videoIdRef = useRef<string | null>(null);
+  videoIdRef.current = videoId;
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [isReady, setIsReady] = useState(false);
+  const isReadyRef = useRef(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -67,6 +71,7 @@ export function useYouTubePlayer(options?: {
     }
     playerRef.current = null;
     loadedVideoIdRef.current = null;
+    isReadyRef.current = false;
     setIsReady(false);
     setIsPlaying(false);
     setDuration(0);
@@ -95,9 +100,12 @@ export function useYouTubePlayer(options?: {
         }
 
         if (playerRef.current && loadedVideoIdRef.current !== videoId) {
+          if (!isReadyRef.current) {
+            // Player is still initializing; onReady will pick up videoIdRef.current cleanly
+            return;
+          }
           loadedVideoIdRef.current = videoId;
           endedEmittedRef.current = false;
-          setIsReady(false);
           const pending = pendingSeekRef.current;
           if (pending?.shouldPlay) {
             playerRef.current.loadVideoById(videoId!, pending.seconds);
@@ -109,13 +117,13 @@ export function useYouTubePlayer(options?: {
             applyPlayerAudio(playerRef.current, volumeRef.current);
             setCurrentTime(0);
           }
-          setIsReady(true);
           return;
         }
 
         if (playerRef.current) return;
 
         loadedVideoIdRef.current = videoId;
+        isReadyRef.current = false;
         setIsReady(false);
         const mountEl = document.createElement('div');
         containerRef.current.innerHTML = '';
@@ -134,10 +142,27 @@ export function useYouTubePlayer(options?: {
           events: {
             onReady: (e) => {
               if (cancelled) return;
+              isReadyRef.current = true;
               setIsReady(true);
-              setDuration(e.target.getDuration() || 0);
               applyPlayerAudio(e.target, volumeRef.current);
+
+              // If videoId changed while YT.Player was initializing, load the latest video now
+              const latestId = videoIdRef.current;
               const pending = pendingSeekRef.current;
+              if (latestId && latestId !== loadedVideoIdRef.current) {
+                loadedVideoIdRef.current = latestId;
+                endedEmittedRef.current = false;
+                if (pending?.shouldPlay) {
+                  stopTts();
+                  e.target.loadVideoById(latestId, pending.seconds);
+                  e.target.playVideo();
+                } else {
+                  e.target.cueVideoById(latestId, 0);
+                }
+                return;
+              }
+
+              setDuration(e.target.getDuration() || 0);
               if (pending) {
                 pendingSeekRef.current = null;
                 e.target.seekTo(pending.seconds, true);
@@ -213,7 +238,7 @@ export function useYouTubePlayer(options?: {
     return () => {
       cancelled = true;
     };
-  }, [videoId, destroyPlayer]);
+  }, [videoId, reloadNonce, destroyPlayer]);
 
   // Smooth ~30fps clock interpolation locked to live player state between YouTube infoDelivery ticks
   useEffect(() => {
@@ -346,7 +371,7 @@ export function useYouTubePlayer(options?: {
       }
 
       // Switch video synchronously inside the caller's stack (ENDED / tap) so mobile autoplay survives
-      if (playerRef.current && containerRef.current?.querySelector('iframe')) {
+      if (isReadyRef.current && playerRef.current && containerRef.current?.querySelector('iframe')) {
         loadedVideoIdRef.current = nextVideoId;
         pendingSeekRef.current = autoPlay ? { seconds: 0, shouldPlay: true } : null;
         setIsPlaying(false);
@@ -366,7 +391,6 @@ export function useYouTubePlayer(options?: {
             playerRef.current.cueVideoById(nextVideoId, 0);
             applyPlayerAudio(playerRef.current, volumeRef.current);
           }
-          setIsReady(true);
           return;
         } catch {
           // Fall back to effect setup if player is transitioning
@@ -441,7 +465,7 @@ export function useYouTubePlayer(options?: {
         activeClipRef.current = { startTime: paddedStart, endTime: paddedEnd, loop };
         pendingSeekRef.current = { seconds: paddedStart, shouldPlay: true };
         setVideoId(targetVideoId);
-        if (playerRef.current && containerRef.current?.querySelector('iframe')) {
+        if (isReadyRef.current && playerRef.current && containerRef.current?.querySelector('iframe')) {
           loadedVideoIdRef.current = targetVideoId;
           playerRef.current.loadVideoById(targetVideoId, paddedStart);
           applyPlayerAudio(playerRef.current, volumeRef.current);
@@ -452,7 +476,7 @@ export function useYouTubePlayer(options?: {
       }
 
       activeClipRef.current = { startTime: paddedStart, endTime: paddedEnd, loop };
-      if (!isReady || !playerRef.current) {
+      if (!isReadyRef.current || !playerRef.current) {
         pendingSeekRef.current = { seconds: paddedStart, shouldPlay: true };
         return;
       }
@@ -489,6 +513,15 @@ export function useYouTubePlayer(options?: {
     applyPlayerAudio(playerRef.current, clamped);
   }, []);
 
+  const retry = useCallback(() => {
+    const currentId = videoIdRef.current;
+    if (!currentId) return;
+    setErrorMsg(null);
+    pendingSeekRef.current = { seconds: Math.max(0, lastEmittedTimeRef.current), shouldPlay: true };
+    destroyPlayer();
+    setReloadNonce((n) => n + 1);
+  }, [destroyPlayer]);
+
   return {
     containerRef,
     videoId,
@@ -508,5 +541,6 @@ export function useYouTubePlayer(options?: {
     setClipLoop,
     setPlaybackRate,
     setVolume,
+    retry,
   };
 }

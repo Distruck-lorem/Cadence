@@ -1271,13 +1271,13 @@ export function App() {
           </div>
         )}
 
-        {/* Studio places MiniPlayer at top on mobile; Flashcard floats it out of flow so Review never scrolls */}
+        {/* Studio places MiniPlayer at top on mobile; Flashcard/background keep a stable non-contents wrapper so Android Chrome never blacks out the iframe */}
         <div
           className={
             showMiniPlayer
               ? route === 'studio'
                 ? 'order-1 mb-4 lg:mb-0'
-                : 'contents'
+                : 'order-3 h-0 overflow-visible lg:h-auto'
               : 'hidden'
           }
         >
@@ -1285,6 +1285,7 @@ export function App() {
             containerRef={player.containerRef}
             videoId={player.videoId}
             errorMsg={player.errorMsg}
+            isReady={player.isReady}
             isPlaying={player.isPlaying}
             isDemoVideo={Boolean(activeSong?.videoId.startsWith('demo_') && route === 'studio')}
             mode={route === 'flashcard' ? 'flashcard' : route === 'studio' ? 'studio' : 'background'}
@@ -1294,6 +1295,7 @@ export function App() {
             onTogglePlay={player.togglePlay}
             onOpenStudio={() => activeSong && goToRoute('studio')}
             onClosePlayer={handleStopBackgroundPlayer}
+            onRetry={player.retry}
           />
         </div>
 

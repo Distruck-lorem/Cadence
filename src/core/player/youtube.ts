@@ -311,14 +311,20 @@ export function loadYouTubeIframeAPI(): Promise<NonNullable<Window['YT']>> {
     window.onYouTubeIframeAPIReady = () => {
       prevCallback?.();
       if (window.YT) resolve(window.YT);
-      else reject(new Error('YouTube IFrame API failed to initialize'));
+      else {
+        ytApiPromise = null;
+        reject(new Error('YouTube IFrame API failed to initialize'));
+      }
     };
 
     if (!existingScript) {
       const tag = document.createElement('script');
       tag.src = 'https://www.youtube.com/iframe_api';
       tag.async = true;
-      tag.onerror = () => reject(new Error('Failed to load YouTube IFrame API script'));
+      tag.onerror = () => {
+        ytApiPromise = null;
+        reject(new Error('Failed to load YouTube IFrame API script'));
+      };
       document.head.appendChild(tag);
     }
   });

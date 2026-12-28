@@ -1,11 +1,12 @@
-import React from 'react';
-import { AlertTriangle, Disc3, Minus, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Disc3, ExternalLink, Loader2, Minus, RotateCw, X } from 'lucide-react';
 import { PlayPauseIcon } from './DotMatrixPrimitives';
 
 interface MiniPlayerProps {
   containerRef: React.RefObject<HTMLDivElement | null>;
   videoId: string | null;
   errorMsg: string | null;
+  isReady?: boolean;
   isPlaying?: boolean;
   isDemoVideo?: boolean;
   mode?: 'studio' | 'flashcard' | 'background';
@@ -15,12 +16,14 @@ interface MiniPlayerProps {
   onTogglePlay?: () => void;
   onOpenStudio?: () => void;
   onClosePlayer?: () => void;
+  onRetry?: () => void;
 }
 
 export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   containerRef,
   videoId,
   errorMsg,
+  isReady = true,
   isPlaying = false,
   isDemoVideo,
   mode = 'studio',
@@ -30,19 +33,30 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   onTogglePlay,
   onOpenStudio,
   onClosePlayer,
+  onRetry,
 }) => {
+  const [stalled, setStalled] = useState(false);
+
+  useEffect(() => {
+    setStalled(false);
+    if (!videoId || isDemoVideo || isReady || errorMsg) return;
+    const t = window.setTimeout(() => setStalled(true), 6000);
+    return () => window.clearTimeout(t);
+  }, [videoId, isDemoVideo, isReady, errorMsg]);
+
   if (!videoId || isDemoVideo) return null;
 
   const isFlashcard = mode === 'flashcard';
   const isBackground = mode === 'background';
   const showCompactOverlay = isPlaying || expanded || Boolean(errorMsg);
+  const ytWatchUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
-  // Never use display:none on the >= 200x200px YouTube IFrame so background audio continues playing across tabs
+  // Never use display:none or scale transforms on the >= 200x200px YouTube IFrame so Android/Chrome keeps its GPU surface alive
   const wrapperClass = isFlashcard
-    ? `fixed bottom-20 right-3 z-30 w-[216px] shrink-0 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] sm:bottom-4 sm:right-4 lg:w-[230px] lg:translate-y-0 lg:scale-100 lg:opacity-100 lg:pointer-events-auto ${
+    ? `fixed top-[122px] right-3 z-30 w-[216px] shrink-0 transition-opacity duration-200 sm:top-auto sm:bottom-4 sm:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto ${
         showCompactOverlay
-          ? 'translate-y-0 scale-100 opacity-100 pointer-events-auto'
-          : 'translate-y-2 scale-95 opacity-0 pointer-events-none'
+          ? 'opacity-100 pointer-events-auto'
+          : 'opacity-0 pointer-events-none'
       }`
     : isBackground
       ? 'fixed bottom-0 right-0 -z-10 w-[216px] opacity-[0.01] pointer-events-none transition-opacity duration-300 lg:z-30 lg:bottom-4 lg:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
@@ -119,14 +133,73 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
           )}
 
           {/* Strictly >= 200x200px YouTube IFrame container */}
-          <div className="mx-auto h-[200px] w-[200px] overflow-hidden rounded-[12px] border border-white/[0.06] bg-black lg:h-[202px] lg:w-[214px]">
+          <div className="relative mx-auto h-[200px] w-[200px] overflow-hidden rounded-[12px] border border-white/[0.06] bg-black lg:h-[202px] lg:w-[214px]">
             <div ref={containerRef} className="h-full w-full" />
+
+            {!isReady && !errorMsg && (
+              <div
+                className={`absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#08080A]/85 px-3 text-center backdrop-blur-[2px] ${
+                  stalled ? 'pointer-events-auto' : 'pointer-events-none'
+                }`}
+              >
+                <Loader2 className="h-5 w-5 animate-spin text-[#22D3EE]" />
+                <span className="text-[11px] font-medium text-[#F8F8FA]">
+                  {stalled ? 'Pemutar lambat memuat...' : 'Memuat video...'}
+                </span>
+                {stalled && (
+                  <div className="mt-1 flex items-center gap-1.5">
+                    {onRetry && (
+                      <button
+                        type="button"
+                        onClick={onRetry}
+                        className="inline-flex items-center gap-1 rounded-full border border-white/[0.14] bg-[#2B2B31] px-2.5 py-1 text-[10px] font-semibold text-[#F8F8FA]"
+                      >
+                        <RotateCw className="h-2.5 w-2.5" />
+                        <span>Muat Ulang</span>
+                      </button>
+                    )}
+                    <a
+                      href={ytWatchUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-full border border-[#22D3EE]/35 bg-[#141417] px-2.5 py-1 text-[10px] font-medium text-[#22D3EE]"
+                    >
+                      <ExternalLink className="h-2.5 w-2.5" />
+                      <span>YouTube</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {errorMsg && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-xl border border-[#FF455E]/35 bg-[#FF455E]/10 px-2.5 py-1.5 text-[11px] leading-snug text-[#F8F8FA]">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FF455E]" />
-              <span>{errorMsg}</span>
+            <div className="mt-2 space-y-1.5 rounded-xl border border-[#FF455E]/35 bg-[#FF455E]/10 px-2.5 py-2 text-[11px] leading-snug text-[#F8F8FA]">
+              <div className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FF455E]" />
+                <span>{errorMsg}</span>
+              </div>
+              <div className="flex items-center gap-1.5 pt-0.5">
+                {onRetry && (
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    className="inline-flex items-center gap-1 rounded-full border border-white/[0.14] bg-[#2B2B31] px-2.5 py-1 text-[10px] font-semibold text-[#F8F8FA]"
+                  >
+                    <RotateCw className="h-2.5 w-2.5" />
+                    <span>Coba Lagi</span>
+                  </button>
+                )}
+                <a
+                  href={ytWatchUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-white/[0.1] bg-[#141417] px-2.5 py-1 text-[10px] font-medium text-[#22D3EE]"
+                >
+                  <ExternalLink className="h-2.5 w-2.5" />
+                  <span>Buka YouTube</span>
+                </a>
+              </div>
             </div>
           )}
         </div>
