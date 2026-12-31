@@ -36,6 +36,13 @@ import {
   isSpeedEditTitle,
   retimeLrcTimestamps,
 } from '../lyrics/lyricsFormats';
+import {
+  computeAeriCharFrame,
+  computeLineCharTimings,
+  getAeriClockTime,
+  getAeriDepthStyle,
+} from '../lyrics/aeriAnimation';
+import { buildPlaylistOrder, stepPlaylistOrder } from '../player/playlistQueue';
 import { isStaleFallbackTranslation, translateLyricLines } from '../lyrics/translator';
 import { extractYouTubeVideoId, parseYouTubeInput } from '../player/youtube';
 import {
@@ -1129,5 +1136,94 @@ describe('M15: Deck Categorization (Recent, Favorite, Language)', () => {
     expect(filterAndSortDecks(items, 'zh').map((i) => i.deck.id)).toEqual(['d_zh_old_reviewed']);
     expect(filterAndSortDecks(items, 'ja').map((i) => i.deck.id)).toEqual(['d_ja_fav']);
     expect(filterAndSortDecks(items, 'mixed').map((i) => i.deck.id)).toEqual(['d_mixed']);
+  });
+});
+
+describe('M16: Aeri Lyric Animation Engine', () => {
+  it('applies anticipation clock leads, letter wave float/swell, decaying glow, and safe depth blur', () => {
+    expect(getAeriClockTime(10, 'enhanced')).toBeCloseTo(10.15, 3);
+    expect(getAeriClockTime(10, 'line')).toBeCloseTo(10.115, 3);
+    expect(getAeriClockTime(10, 'unsynced')).toBe(10);
+
+    const parsed = parseLyrics('[00:10.00]<00:10.00>距离<00:11.60>太远<00:12.40>', (seg) => [
+      { text: seg, isCjk: true },
+    ]);
+    const slots = computeLineCharTimings(parsed.lines[0], 'enhanced');
+    expect(slots).toHaveLength(4);
+    expect(slots[0].wordStart).toBeCloseTo(10, 2);
+    expect(slots[0].wordDur).toBeCloseTo(1.6, 2);
+    expect(slots[0].letterCount).toBe(2);
+    expect(slots[1].letterIdx).toBe(1);
+
+    // Before word starts -> resting frame
+    const before = computeAeriCharFrame({
+      clockTime: 9.5,
+      slot: slots[0],
+      isActiveLine: true,
+      enableWave: true,
+    });
+    expect(before.fill).toBe(0);
+    expect(before.liftEm).toBe(0);
+
+    // Mid-way through a held 1.6s word -> fills smoothly, floats up, swells, and glows
+    const midFirst = computeAeriCharFrame({
+      clockTime: 10.65,
+      slot: slots[0],
+      isActiveLine: true,
+      enableWave: true,
+    });
+    const midSecond = computeAeriCharFrame({
+      clockTime: 10.65,
+      slot: slots[1],
+      isActiveLine: true,
+      enableWave: true,
+    });
+    expect(midFirst.fill).toBeGreaterThan(0.6);
+    expect(midFirst.fill).toBeGreaterThan(midSecond.fill);
+    expect(midFirst.liftEm).toBeGreaterThan(0.02);
+    expect(midFirst.scale).toBeGreaterThan(1.02);
+    expect(midFirst.glowAlpha).toBeGreaterThan(0.2);
+
+    // Depth blur activates gently while playing, stays completely sharp when paused or hovered
+    expect(getAeriDepthStyle(0, true, false)).toEqual({ opacity: 1, blurPx: 0, scale: 1 });
+    expect(getAeriDepthStyle(2, true, false).blurPx).toBeGreaterThan(1);
+    expect(getAeriDepthStyle(2, false, false).blurPx).toBe(0);
+    expect(getAeriDepthStyle(2, true, true).blurPx).toBe(0);
+  });
+});
+
+describe('M17: Playlist Shuffle & Repeat Queue', () => {
+  it('shuffles without duplicates, anchors current song on toggle, and avoids back-to-back repeat', () => {
+    expect(buildPlaylistOrder(4, false)).toEqual([0, 1, 2, 3]);
+
+    // Anchoring track #2 keeps it at position 0 while permuting all remaining tracks
+    const anchored = buildPlaylistOrder(5, true, 2, () => 0.35);
+    expect(anchored[0]).toBe(2);
+    expect([...anchored].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+
+    // Non-repeating shuffle stops at the last item
+    expect(
+      stepPlaylistOrder({
+        order: [2, 0, 4, 1, 3],
+        currentPos: 4,
+        delta: 1,
+        repeat: false,
+        shuffle: true,
+      })
+    ).toBeNull();
+
+    // Repeating shuffle starts a fresh cycle whose first track differs from the just-finished track (3)
+    const wrapped = stepPlaylistOrder({
+      order: [2, 0, 4, 1, 3],
+      currentPos: 4,
+      delta: 1,
+      repeat: true,
+      shuffle: true,
+      rng: () => 0.25,
+    });
+    expect(wrapped).not.toBeNull();
+    expect(wrapped?.nextPos).toBe(0);
+    expect(wrapped?.songIndex).not.toBe(3);
+    expect([...(wrapped?.nextOrder ?? [])].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
   });
 });

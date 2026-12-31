@@ -24,6 +24,7 @@ import {
   fetchYouTubePlaylistVideoIds,
   parseYouTubeInput,
 } from './core/player/youtube';
+import { buildPlaylistOrder, stepPlaylistOrder } from './core/player/playlistQueue';
 import { getCardPhase, getDueCards, getNextDueTimestamp } from './core/srs/fsrsEngine';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from './core/srs/streakEngine';
 import { ensureTtsVoices, stopTts } from './core/tts/ttsService';
@@ -154,6 +155,9 @@ export function App() {
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [activePlaylistIndex, setActivePlaylistIndex] = useState(0);
   const [playlistRepeat, setPlaylistRepeat] = useState(false);
+  const [playlistShuffle, setPlaylistShuffle] = useState(false);
+  const [playlistOrder, setPlaylistOrder] = useState<number[]>([]);
+  const [playlistQueuePos, setPlaylistQueuePos] = useState(0);
   const playlistLoadSeqRef = useRef(0);
   const playlistErrorSkipTimerRef = useRef<number | null>(null);
   const playlistErrorSkipCountRef = useRef(0);
@@ -698,7 +702,8 @@ export function App() {
       idx: number,
       autoPlay = true,
       navigateToStudio = true,
-      fromErrorSkip = false
+      fromErrorSkip = false,
+      queueOverride?: { order: number[]; pos: number; shuffle: boolean }
     ) => {
       const playlistSongs = playlist.songIds
         .map((id) => songs.find((s) => s.id === id))
@@ -718,6 +723,11 @@ export function App() {
       setActiveSong(target);
       setActivePlaylistId(playlist.id);
       setActivePlaylistIndex(idx);
+      if (queueOverride) {
+        setPlaylistShuffle(queueOverride.shuffle);
+        setPlaylistOrder(queueOverride.order);
+        setPlaylistQueuePos(queueOverride.pos);
+      }
       player.loadVideo(vid, Boolean(vid && autoPlay), true);
       if (navigateToStudio) {
         goToRoute('studio');
@@ -760,53 +770,127 @@ export function App() {
       .filter((s): s is Song => Boolean(s));
   }, [activePlaylist, songs]);
 
+  const effectivePlaylistOrder = useMemo(() => {
+    const len = activePlaylistSongs.length;
+    if (len === 0) return [];
+    if (
+      playlistOrder.length === len &&
+      playlistOrder.every((idx) => idx >= 0 && idx < len)
+    ) {
+      return playlistOrder;
+    }
+    return buildPlaylistOrder(len, false);
+  }, [activePlaylistSongs.length, playlistOrder]);
+
+  const effectivePlaylistPos = useMemo(() => {
+    if (effectivePlaylistOrder.length === 0) return 0;
+    if (
+      playlistQueuePos >= 0 &&
+      playlistQueuePos < effectivePlaylistOrder.length &&
+      effectivePlaylistOrder[playlistQueuePos] === activePlaylistIndex
+    ) {
+      return playlistQueuePos;
+    }
+    const found = effectivePlaylistOrder.indexOf(activePlaylistIndex);
+    return found >= 0 ? found : 0;
+  }, [effectivePlaylistOrder, playlistQueuePos, activePlaylistIndex]);
+
+  const startPlaylistPlayback = useCallback(
+    (playlist: Playlist, startIndex = 0, shuffle = false) => {
+      const playlistSongs = playlist.songIds
+        .map((id) => songs.find((s) => s.id === id))
+        .filter((s): s is Song => Boolean(s));
+      if (playlistSongs.length === 0) return;
+      const order = buildPlaylistOrder(playlistSongs.length, shuffle);
+      const pos = shuffle ? 0 : Math.min(playlistSongs.length - 1, Math.max(0, startIndex));
+      const songIdx = order[pos] ?? 0;
+      void openPlaylistSongAt(playlist, songIdx, true, true, false, {
+        order,
+        pos,
+        shuffle,
+      });
+    },
+    [songs, openPlaylistSongAt]
+  );
+
+  const handleTogglePlaylistShuffle = useCallback(() => {
+    if (!activePlaylist || activePlaylistSongs.length === 0) {
+      setPlaylistShuffle((v) => !v);
+      return;
+    }
+    const nextShuffle = !playlistShuffle;
+    const currentSongIdx =
+      effectivePlaylistOrder[effectivePlaylistPos] ?? activePlaylistIndex;
+    const nextOrder = buildPlaylistOrder(
+      activePlaylistSongs.length,
+      nextShuffle,
+      nextShuffle ? currentSongIdx : undefined
+    );
+    const nextPos = nextShuffle ? 0 : Math.max(0, nextOrder.indexOf(currentSongIdx));
+    setPlaylistShuffle(nextShuffle);
+    setPlaylistOrder(nextOrder);
+    setPlaylistQueuePos(nextPos);
+  }, [
+    activePlaylist,
+    activePlaylistSongs.length,
+    playlistShuffle,
+    effectivePlaylistOrder,
+    effectivePlaylistPos,
+    activePlaylistIndex,
+  ]);
+
+  const advancePlaylistTrack = useCallback(
+    (delta: 1 | -1, navigateToStudio = false, fromErrorSkip = false) => {
+      if (!activePlaylist || effectivePlaylistOrder.length === 0) return false;
+      const step = stepPlaylistOrder({
+        order: effectivePlaylistOrder,
+        currentPos: effectivePlaylistPos,
+        delta,
+        repeat: playlistRepeat,
+        shuffle: playlistShuffle,
+      });
+      if (!step) return false;
+      void openPlaylistSongAt(activePlaylist, step.songIndex, true, navigateToStudio, fromErrorSkip, {
+        order: step.nextOrder,
+        pos: step.nextPos,
+        shuffle: playlistShuffle,
+      });
+      return true;
+    },
+    [
+      activePlaylist,
+      effectivePlaylistOrder,
+      effectivePlaylistPos,
+      playlistRepeat,
+      playlistShuffle,
+      openPlaylistSongAt,
+    ]
+  );
+
   const durationCheckedSongsRef = useRef<Set<string>>(new Set());
 
-  const getNextPlaylistIndex = useCallback(() => {
-    if (!activePlaylist || activePlaylistSongs.length === 0) return -1;
-    if (activePlaylistIndex + 1 < activePlaylistSongs.length) {
-      return activePlaylistIndex + 1;
-    }
-    if (playlistRepeat && activePlaylistSongs.length > 1) {
-      return 0;
-    }
-    return playlistRepeat ? 0 : -1;
-  }, [activePlaylist, activePlaylistSongs.length, activePlaylistIndex, playlistRepeat]);
-
-  const getPrevPlaylistIndex = useCallback(() => {
-    if (!activePlaylist || activePlaylistSongs.length === 0) return -1;
-    if (activePlaylistIndex > 0) {
-      return activePlaylistIndex - 1;
-    }
-    if (playlistRepeat && activePlaylistSongs.length > 1) {
-      return activePlaylistSongs.length - 1;
-    }
-    return playlistRepeat ? 0 : -1;
-  }, [activePlaylist, activePlaylistSongs.length, activePlaylistIndex, playlistRepeat]);
+  const canPlaylistPrev =
+    effectivePlaylistOrder.length > 0 && (playlistRepeat || effectivePlaylistPos > 0);
+  const canPlaylistNext =
+    effectivePlaylistOrder.length > 0 &&
+    (playlistRepeat || effectivePlaylistPos < effectivePlaylistOrder.length - 1);
 
   onPlaylistEndedRef.current = () => {
     if (route === 'flashcard' || !activePlaylist || activePlaylistSongs.length === 0) return;
-    const nextIdx = getNextPlaylistIndex();
-    if (nextIdx >= 0) {
-      void openPlaylistSongAt(activePlaylist, nextIdx, true, false);
-    }
+    advancePlaylistTrack(1, false, false);
   };
 
   onPlaylistErrorRef.current = () => {
     if (route === 'flashcard' || !activePlaylist || activePlaylistSongs.length <= 1) return;
-    const nextIdx = getNextPlaylistIndex();
-    if (nextIdx < 0) return;
+    if (!canPlaylistNext) return;
     if (playlistErrorSkipCountRef.current >= activePlaylistSongs.length - 1) return;
     playlistErrorSkipCountRef.current += 1;
     clearPlaylistErrorSkipTimer();
     playlistErrorSkipTimerRef.current = window.setTimeout(() => {
       playlistErrorSkipTimerRef.current = null;
-      void openPlaylistSongAt(activePlaylist, nextIdx, true, false, true);
+      advancePlaylistTrack(1, false, true);
     }, 1800);
   };
-
-  const canPlaylistPrev = getPrevPlaylistIndex() >= 0;
-  const canPlaylistNext = getNextPlaylistIndex() >= 0;
 
   useMediaSession({
     song: activeSong,
@@ -822,11 +906,15 @@ export function App() {
     onSeekTo: player.seekTo,
     onPrev:
       canPlaylistPrev && activePlaylist
-        ? () => void openPlaylistSongAt(activePlaylist, getPrevPlaylistIndex(), true, false)
+        ? () => {
+            advancePlaylistTrack(-1, false, false);
+          }
         : undefined,
     onNext:
       canPlaylistNext && activePlaylist
-        ? () => void openPlaylistSongAt(activePlaylist, getNextPlaylistIndex(), true, false)
+        ? () => {
+            advancePlaylistTrack(1, false, false);
+          }
         : undefined,
   });
 
@@ -1368,7 +1456,9 @@ export function App() {
               playlists={playlists}
               songs={songs}
               initialSelectedId={importedPlaylistFocusId}
-              onPlayPlaylist={(pl, idx = 0) => void openPlaylistSongAt(pl, idx, true)}
+              onPlayPlaylist={(pl, idx = 0, shuffle = false) =>
+                startPlaylistPlayback(pl, idx, shuffle)
+              }
               onOpenSong={(s) => {
                 setActivePlaylistId(null);
                 void handleOpenSong(s);
@@ -1442,21 +1532,17 @@ export function App() {
                 activePlaylist && activePlaylistSongs.length > 0
                   ? {
                       name: activePlaylist.name,
-                      index: activePlaylistIndex,
+                      index: effectivePlaylistPos,
                       total: activePlaylistSongs.length,
                       repeat: playlistRepeat,
+                      shuffle: playlistShuffle,
                       onToggleRepeat: () => setPlaylistRepeat((v) => !v),
+                      onToggleShuffle: handleTogglePlaylistShuffle,
                       onPrev: () => {
-                        const prevIdx = getPrevPlaylistIndex();
-                        if (prevIdx >= 0) {
-                          void openPlaylistSongAt(activePlaylist, prevIdx, true, true);
-                        }
+                        advancePlaylistTrack(-1, true, false);
                       },
                       onNext: () => {
-                        const nextIdx = getNextPlaylistIndex();
-                        if (nextIdx >= 0) {
-                          void openPlaylistSongAt(activePlaylist, nextIdx, true, true);
-                        }
+                        advancePlaylistTrack(1, true, false);
                       },
                     }
                   : null

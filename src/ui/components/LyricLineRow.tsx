@@ -1,6 +1,11 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Play } from 'lucide-react';
-import { getLineSweepProgress } from '../../core/lyrics/lrcParser';
+import {
+  computeAeriCharFrame,
+  computeLineCharTimings,
+  getAeriClockTime,
+  getAeriDepthStyle,
+} from '../../core/lyrics/aeriAnimation';
 import type { LyricLine, SyncLevel } from '../../core/types';
 import {
   buildConnectedTokenFlags,
@@ -16,6 +21,9 @@ export interface SelectedLineSpan {
 interface LyricLineRowProps {
   line: LyricLine;
   isActive: boolean;
+  isPlaying?: boolean;
+  distanceFromActive?: number;
+  focusMode?: boolean;
   currentTime: number;
   syncLevel: SyncLevel;
   showPinyin: boolean;
@@ -39,6 +47,9 @@ function formatTime(seconds: number): string {
 export const LyricLineRow: React.FC<LyricLineRowProps> = ({
   line,
   isActive,
+  isPlaying = false,
+  distanceFromActive,
+  focusMode = false,
   currentTime,
   syncLevel,
   showPinyin,
@@ -51,6 +62,7 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
   onSelectToken,
   rowRef,
 }) => {
+  const [hovered, setHovered] = useState(false);
   const scopeId = `line-${line.index}`;
   const {
     tokenBounds,
@@ -72,11 +84,13 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
     },
   });
 
-  const progress = isActive
-    ? getLineSweepProgress(line, currentTime, syncLevel, enableSweep)
-    : 0;
-  const totalChars = Math.max(1, line.rawText.length);
-  const activeCharBoundary = progress * totalChars;
+  const charSlots = useMemo(
+    () => computeLineCharTimings(line, syncLevel),
+    [line, syncLevel]
+  );
+
+  const aeriClock = getAeriClockTime(currentTime, syncLevel);
+  const waveActive = isActive && syncLevel !== 'unsynced' && (syncLevel === 'enhanced' || enableSweep);
 
   const activeSpan =
     selectedSpan && selectedSpan.lineIndex === line.index ? selectedSpan : null;
@@ -93,18 +107,34 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
 
   const tokenHighlighted = buildConnectedTokenFlags(tokenBounds, highlightMin, highlightMax);
 
+  const effectiveDistance = distanceFromActive ?? (isActive ? 0 : 1);
+  const keepSharp = focusMode || hovered || Boolean(dragRange) || Boolean(activeSpan);
+  const depth = getAeriDepthStyle(effectiveDistance, isPlaying, keepSharp);
+
   return (
     <div
       ref={rowRef}
-      className={`group relative overflow-visible rounded-2xl px-3.5 py-3.5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={
+        focusMode
+          ? undefined
+          : {
+              opacity: dragRange ? 1 : depth.opacity,
+              filter: depth.blurPx > 0 ? `blur(${depth.blurPx}px)` : undefined,
+              transform: `scale(${dragRange ? 1 : depth.scale})`,
+              transformOrigin: 'left center',
+            }
+      }
+      className={`group relative overflow-visible rounded-2xl px-3 py-3 transition-[transform,opacity,filter,background-color,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-4 sm:py-3.5 ${
         isActive
-          ? 'scale-[1.01] border border-white/[0.1] bg-[#141417]'
-          : 'border border-transparent opacity-40 hover:border-white/[0.06] hover:bg-[#141417]/50 hover:opacity-85'
+          ? 'border border-white/[0.09] bg-[#141417]/90'
+          : 'border border-transparent hover:border-white/[0.06] hover:bg-[#141417]/45'
       } ${dragRange ? '!opacity-100 select-none' : ''}`}
     >
       {/* Floating Drag-Merge Preview Pill */}
       {dragPreview && (
-        <div className="pointer-events-none absolute -top-3 right-3 z-20 inline-flex items-center gap-2 rounded-full border border-[#22D3EE]/50 bg-[#141417] px-3 py-1 shadow-[0_6px_20px_rgba(0,0,0,0.8)]">
+        <div className="pointer-events-none absolute -top-3 right-3 z-20 inline-flex items-center gap-2 rounded-xl border border-[#22D3EE]/55 bg-[#141417] px-3 py-1 shadow-[0_8px_24px_rgba(0,0,0,0.85)]">
           <span className="font-dotmatrix text-[9px] uppercase tracking-wider text-[#22D3EE]">
             GABUNG
           </span>
@@ -117,24 +147,24 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
         </div>
       )}
 
-      {/* Subtle Left-Edge Aurora Dot-Bleed on Active Line */}
+      {/* Aeri-style vertical luminous marker beside active line */}
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute bottom-2 left-0 top-2 w-1 origin-center rounded-r-full bg-gradient-to-b from-[#22D3EE] via-[#34D399] to-[#A78BFA] shadow-[0_0_12px_rgba(34,211,238,0.65)] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`pointer-events-none absolute bottom-3 left-0 top-3 w-[3px] origin-center rounded-r-full bg-gradient-to-b from-[#22D3EE] via-[#34D399] to-[#A78BFA] shadow-[0_0_12px_rgba(34,211,238,0.6)] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isActive ? 'scale-y-100 opacity-100' : 'scale-y-50 opacity-0'
         }`}
       />
 
-      <div className="flex items-start gap-3">
-        {syncLevel !== 'unsynced' && (
+      <div className="flex items-start gap-2.5 sm:gap-3">
+        {syncLevel !== 'unsynced' && !focusMode && (
           <button
             type="button"
             onClick={() => onSeekLine(line)}
             title="Putar dari baris ini"
-            className={`oled-pill mt-1 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-dotmatrix text-[11px] ${
+            className={`mt-1.5 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-0.5 font-dotmatrix text-[10px] transition-colors ${
               isActive
-                ? 'border-[#22D3EE]/40 bg-[#2B2B31] text-[#F8F8FA]'
-                : 'border-white/[0.06] bg-[#1D1D22] text-[#9A9AA6] hover:border-white/[0.14] hover:text-[#F8F8FA]'
+                ? 'border-[#22D3EE]/40 bg-[#22D3EE]/12 text-[#22D3EE]'
+                : 'border-white/[0.06] bg-[#1D1D22] text-[#9A9AA6] hover:border-white/[0.16] hover:text-[#F8F8FA]'
             }`}
           >
             <Play className="h-2.5 w-2.5 fill-current" />
@@ -145,8 +175,7 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-end gap-y-2 leading-snug">
             {tokenBounds.map((item, idx) => {
-              const { tok, chars: tokUniChars, charStart: tokenStart, uniStart: tokenUniStart } =
-                item;
+              const { tok, chars: tokUniChars, uniStart: tokenUniStart } = item;
               const isColHighlighted = tokenHighlighted[idx];
               const leftConnected = idx > 0 && tokenHighlighted[idx - 1];
               const rightConnected = idx < tokenBounds.length - 1 && tokenHighlighted[idx + 1];
@@ -175,33 +204,103 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
                           {'\u00A0'}
                         </span>
                       )}
-                      <span className="hanzi-font pb-0.5 text-xl leading-snug sm:text-2xl">
+                      <span
+                        className={`hanzi-font pb-0.5 leading-snug ${
+                          focusMode ? 'text-2xl sm:text-[26px]' : 'text-xl sm:text-2xl'
+                        }`}
+                      >
                         {tok.text === ' ' ? '\u00A0' : tok.text}
                       </span>
                     </span>
                   );
                 }
 
-                const nonCjkSwept =
-                  isActive &&
-                  (syncLevel === 'enhanced' || enableSweep) &&
-                  tokenStart < activeCharBoundary;
                 return (
                   <span
                     key={idx}
-                    className={`border-b-2 pb-0.5 text-base transition-colors duration-150 sm:text-lg ${
-                      nonCjkSwept
-                        ? 'border-[#22D3EE] text-[#FFFFFF]'
-                        : 'border-transparent text-[#9A9AA6]'
+                    className={`inline-flex items-baseline pb-0.5 font-medium ${
+                      focusMode ? 'text-lg sm:text-xl' : 'text-base sm:text-lg'
                     }`}
                   >
-                    {tok.text}
+                    {tokUniChars.map((ch, cIdx) => {
+                      const slot = charSlots[tokenUniStart + cIdx];
+                      const frame =
+                        waveActive && slot
+                          ? computeAeriCharFrame({
+                              clockTime: aeriClock,
+                              slot,
+                              isActiveLine: true,
+                              enableWave: enableSweep,
+                              lineEndTime: line.hasExplicitEnd ? line.endTime : undefined,
+                            })
+                          : null;
+
+                      if (!frame || frame.fill <= 0.005) {
+                        return (
+                          <span
+                            key={cIdx}
+                            className={isActive ? 'text-white/35' : 'text-[#9A9AA6]'}
+                          >
+                            {ch === ' ' ? '\u00A0' : ch}
+                          </span>
+                        );
+                      }
+
+                      const solidPct = Math.max(0, Math.round((frame.fill - 0.14) * 100));
+                      const edgePct = Math.min(100, Math.round((frame.fill + 0.12) * 100));
+                      const liftStyle =
+                        frame.liftEm > 0.002 || frame.scale !== 1
+                          ? `translate3d(0, ${(-frame.liftEm).toFixed(4)}em, 0) scale(${frame.scale.toFixed(4)})`
+                          : undefined;
+                      const glowFilter =
+                        frame.glowAlpha > 0.02
+                          ? `drop-shadow(0 0 ${frame.glowPx.toFixed(1)}px rgba(255,255,255,${(frame.glowAlpha * 0.65).toFixed(2)}))`
+                          : undefined;
+
+                      return (
+                        <span
+                          key={cIdx}
+                          style={{ transform: liftStyle }}
+                          className="relative inline-block will-change-transform"
+                        >
+                          <span className="text-white/35">{ch === ' ' ? '\u00A0' : ch}</span>
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              filter: glowFilter,
+                              ...(frame.fill < 0.995
+                                ? {
+                                    WebkitMaskImage: `linear-gradient(90deg, #000 ${solidPct}%, transparent ${edgePct}%)`,
+                                    maskImage: `linear-gradient(90deg, #000 ${solidPct}%, transparent ${edgePct}%)`,
+                                  }
+                                : {}),
+                            }}
+                            className="pointer-events-none absolute inset-0 text-white"
+                          >
+                            {ch === ' ' ? '\u00A0' : ch}
+                          </span>
+                        </span>
+                      );
+                    })}
                   </span>
                 );
               }
 
               const pinyin = showPinyin ? getTokenPinyin(tok.text) : '';
               const isFallbackSelected = !activeSpan && !dragRange && selectedWord === tok.text;
+
+              // Check if token has started lighting up so its Pinyin/Romaji brightens cleanly with the voice
+              const firstSlot = charSlots[tokenUniStart];
+              const tokenLit =
+                waveActive && firstSlot
+                  ? computeAeriCharFrame({
+                      clockTime: aeriClock,
+                      slot: firstSlot,
+                      isActiveLine: true,
+                      enableWave: false,
+                      lineEndTime: line.hasExplicitEnd ? line.endTime : undefined,
+                    }).fill > 0.25
+                  : false;
 
               return (
                 <button
@@ -221,30 +320,70 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
                       ? connectedBoxClass
                       : isFallbackSelected
                         ? 'rounded-xl border border-[#22D3EE]/55 bg-[#22D3EE]/20 px-1.5'
-                        : 'rounded-xl border border-transparent px-0.5 hover:bg-[#1D1D22]'
+                        : 'rounded-xl border border-transparent px-0.5 hover:bg-white/[0.05]'
                   }`}
                 >
                   {showPinyin && (
                     <span
-                      className={`pinyin-font mb-0.5 px-0.5 text-xs font-medium leading-none ${
+                      className={`pinyin-font mb-0.5 px-0.5 text-xs font-medium leading-none transition-colors duration-200 ${
                         isColHighlighted || isFallbackSelected
                           ? 'text-[#22D3EE]'
-                          : isActive
-                            ? 'text-[#9A9AA6]'
-                            : 'text-[#5A5A66]'
+                          : tokenLit
+                            ? 'text-[#A5F3FC]'
+                            : isActive
+                              ? 'text-white/45'
+                              : 'text-[#5A5A66]'
                       }`}
                     >
                       {pinyin || '\u00A0'}
                     </span>
                   )}
-                  <span className="hanzi-font inline-flex text-xl font-medium tracking-wide sm:text-2xl">
+                  <span
+                    className={`hanzi-font inline-flex font-semibold tracking-wide ${
+                      focusMode
+                        ? 'text-2xl sm:text-[28px]'
+                        : isActive
+                          ? 'text-xl sm:text-[25px]'
+                          : 'text-xl sm:text-2xl'
+                    }`}
+                  >
                     {tokUniChars.map((ch, cIdx) => {
-                      const globalPos = tokenStart + cIdx;
                       const globalUniPos = tokenUniStart + cIdx;
-                      const isSwept =
-                        isActive &&
-                        (syncLevel === 'enhanced' || enableSweep) &&
-                        globalPos < activeCharBoundary;
+                      const slot = charSlots[globalUniPos];
+                      const isSelectedChar = isColHighlighted || isFallbackSelected;
+
+                      const frame =
+                        !isSelectedChar && waveActive && slot
+                          ? computeAeriCharFrame({
+                              clockTime: aeriClock,
+                              slot,
+                              isActiveLine: true,
+                              enableWave: enableSweep,
+                              lineEndTime: line.hasExplicitEnd ? line.endTime : undefined,
+                            })
+                          : null;
+
+                      const hasLitOverlay = Boolean(frame && frame.fill > 0.005);
+                      const liftStyle =
+                        frame && (frame.liftEm > 0.002 || frame.scale !== 1)
+                          ? `translate3d(0, ${(-frame.liftEm).toFixed(4)}em, 0) scale(${frame.scale.toFixed(4)})`
+                          : undefined;
+
+                      const solidPct = frame
+                        ? Math.max(0, Math.round((frame.fill - 0.14) * 100))
+                        : 0;
+                      const edgePct = frame
+                        ? Math.min(100, Math.round((frame.fill + 0.12) * 100))
+                        : 0;
+
+                      const glowFilter =
+                        frame && frame.glowAlpha > 0.02
+                          ? `drop-shadow(0 0 ${frame.glowPx.toFixed(1)}px rgba(255,255,255,${(
+                              frame.glowAlpha * 0.72
+                            ).toFixed(2)})) drop-shadow(0 0 ${(frame.glowPx * 1.45).toFixed(
+                              1
+                            )}px rgba(34,211,238,${(frame.glowAlpha * 0.34).toFixed(2)}))`
+                          : undefined;
 
                       return (
                         <span
@@ -253,17 +392,35 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
                           data-drag-tok={idx}
                           data-drag-pos={globalUniPos}
                           onPointerDown={(e) => startDragPointer(idx, globalUniPos, e)}
-                          className={`inline-block px-0.5 pb-0.5 transition-colors duration-150 ${
-                            isColHighlighted || isFallbackSelected
-                              ? 'border-b-0 text-[#FFFFFF]'
-                              : isSwept
-                                ? 'border-b-2 border-[#22D3EE] text-[#FFFFFF]'
+                          style={{ transform: liftStyle }}
+                          className={`relative inline-block px-0.5 pb-0.5 will-change-transform ${
+                            isSelectedChar
+                              ? 'text-[#FFFFFF]'
+                              : waveActive
+                                ? 'text-white/32'
                                 : isActive
-                                  ? 'border-b-2 border-transparent text-[#7C7C8A]'
-                                  : 'border-b-2 border-transparent text-[#F8F8FA]'
+                                  ? 'text-[#FFFFFF]'
+                                  : 'text-[#F8F8FA]'
                           }`}
                         >
                           {ch}
+                          {hasLitOverlay && frame && (
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                filter: glowFilter,
+                                ...(frame.fill < 0.995
+                                  ? {
+                                      WebkitMaskImage: `linear-gradient(90deg, #000 ${solidPct}%, transparent ${edgePct}%)`,
+                                      maskImage: `linear-gradient(90deg, #000 ${solidPct}%, transparent ${edgePct}%)`,
+                                    }
+                                  : {}),
+                              }}
+                              className="pointer-events-none absolute inset-0 inline-block px-0.5 pb-0.5 text-[#FFFFFF]"
+                            >
+                              {ch}
+                            </span>
+                          )}
                         </span>
                       );
                     })}
@@ -275,9 +432,9 @@ export const LyricLineRow: React.FC<LyricLineRowProps> = ({
 
           {showTranslation && line.translation && (
             <p
-              className={`mt-2 pl-1 text-xs leading-relaxed sm:text-sm ${
-                isActive ? 'text-[#9A9AA6]' : 'text-[#5A5A66]'
-              }`}
+              className={`mt-2 pl-0.5 leading-relaxed transition-colors duration-300 ${
+                focusMode ? 'text-xs sm:text-sm' : 'text-xs sm:text-sm'
+              } ${isActive ? 'text-[#A1A1AE]' : 'text-[#5A5A66]'}`}
             >
               {line.translation}
             </p>

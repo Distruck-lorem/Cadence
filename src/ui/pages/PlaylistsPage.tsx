@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Disc3, Music2, Play, Plus, Star, Trash2, X } from 'lucide-react';
+import { Disc3, Music2, Play, Plus, Shuffle, Star, Trash2, X } from 'lucide-react';
 import { createPlaylist, deletePlaylist, toggleSongInPlaylist } from '../../core/storage/db';
 import type { Playlist, Song } from '../../core/types';
 import { DotMatrixCounter } from '../components/DotMatrixPrimitives';
@@ -8,7 +8,7 @@ interface PlaylistsPageProps {
   playlists: Playlist[];
   songs: Song[];
   initialSelectedId?: string | null;
-  onPlayPlaylist: (playlist: Playlist, startIndex?: number) => void;
+  onPlayPlaylist: (playlist: Playlist, startIndex?: number, shuffle?: boolean) => void;
   onOpenSong: (song: Song) => void;
   onToggleFavorite: (songId: string) => Promise<void>;
   onSaveToPlaylist: (song: Song) => void;
@@ -338,8 +338,19 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
                       <button
                         type="button"
                         disabled={plCount === 0}
-                        onClick={() => onPlayPlaylist(pl, 0)}
+                        onClick={() => onPlayPlaylist(pl, 0, true)}
+                        title="Putar Playlist Acak"
+                        aria-label="Putar Playlist Acak"
+                        className="oled-pill inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-[#1D1D22] text-[#9A9AA6] hover:border-[#A78BFA]/50 hover:bg-[#2B2B31] hover:text-[#A78BFA] disabled:opacity-35"
+                      >
+                        <Shuffle className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={plCount === 0}
+                        onClick={() => onPlayPlaylist(pl, 0, false)}
                         title="Putar Playlist"
+                        aria-label="Putar Playlist"
                         className="oled-pill inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-[#2B2B31] text-[#F8F8FA] hover:border-[#2DD4BF]/50 hover:bg-[#383842] disabled:opacity-35"
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
@@ -374,15 +385,26 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
                     </h3>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={activeSongs.length === 0}
-                    onClick={() => onPlayPlaylist(activePlaylist, 0)}
-                    className="oled-pill inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-[#2B2B31] px-4 py-2 text-xs font-semibold text-[#F8F8FA] hover:border-[#F59E0B]/45 hover:bg-[#383842] disabled:opacity-35"
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current text-[#2DD4BF]" />
-                    <span>Putar Playlist Berurutan</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={activeSongs.length === 0}
+                      onClick={() => onPlayPlaylist(activePlaylist, 0, true)}
+                      className="oled-pill inline-flex items-center gap-1.5 rounded-full border border-[#A78BFA]/35 bg-[#A78BFA]/12 px-3.5 py-2 text-xs font-semibold text-[#E9D5FF] hover:border-[#A78BFA]/60 hover:bg-[#A78BFA]/20 disabled:opacity-35"
+                    >
+                      <Shuffle className="h-3.5 w-3.5 text-[#A78BFA]" />
+                      <span>Putar Acak</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeSongs.length === 0}
+                      onClick={() => onPlayPlaylist(activePlaylist, 0, false)}
+                      className="oled-pill inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-[#2B2B31] px-4 py-2 text-xs font-semibold text-[#F8F8FA] hover:border-[#F59E0B]/45 hover:bg-[#383842] disabled:opacity-35"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current text-[#2DD4BF]" />
+                      <span>Putar Berurutan</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="p-4">

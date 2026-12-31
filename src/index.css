@@ -500,7 +500,41 @@
 }
 
 .animate-lyric-line-enter {
-  animation: lyric-line-enter 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: lyric-line-enter 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* Aeri-style vertical soft edge fade on scrolling lyrics stage */
+.aeri-lyrics-mask {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 8%,
+    #000 90%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 8%,
+    #000 90%,
+    transparent 100%
+  );
+}
+
+/* Aeri-style breathing instrumental dots */
+@keyframes aeri-dot-breathe {
+  0%, 100% {
+    transform: translateY(0) scale(0.86);
+    opacity: 0.38;
+  }
+  50% {
+    transform: translateY(-3px) scale(1.16);
+    opacity: 1;
+  }
+}
+
+.animate-aeri-dot {
+  animation: aeri-dot-breathe 1.35s cubic-bezier(0.42, 0, 0.58, 1) infinite;
 }
 
 .accordion-row {
@@ -571,6 +605,7 @@
 [data-reduce-motion="true"] .animate-splash-exit,
 [data-reduce-motion="true"] .animate-vinyl-spin,
 [data-reduce-motion="true"] .animate-lyric-line-enter,
+[data-reduce-motion="true"] .animate-aeri-dot,
 [data-reduce-motion="true"] .oled-wave-btn::before {
   animation: none !important;
 }
