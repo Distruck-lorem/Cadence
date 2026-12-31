@@ -13,7 +13,17 @@ import {
 import { mergeDecksBalanced } from '../deck-builder/deckMerger';
 import { createJapaneseAdapter } from '../language/japaneseAdapter';
 import { createMandarinAdapter } from '../language/mandarinAdapter';
+import { getRadicalMeaningId } from '../language/radicals';
 import { kanaToRomaji } from '../language/romaji';
+import {
+  cleanDictionaryDefinitions,
+  clearIndoDictionaryCacheForTests,
+  localizeEtymologyHintOffline,
+  localizeWordDetailOffline,
+  looksLikeEnglishDefinitions,
+  polishIndonesianGloss,
+  translateWordDetailToIndo,
+} from '../lyrics/indoDictionary';
 import {
   buildWebLyricsSearchUrls,
   cleanYouTubeTitleForLyrics,
@@ -565,7 +575,7 @@ describe('M6 & M7: Deck Builder & FSRS Engine', () => {
     try {
       const translated = await translateLyricLines(parsed.lines, 'id', jpAdapter, 'ja');
       expect(translated[0].translation).toBeUndefined();
-      expect(translated[1].translation).toBe('hear · I · -nya · friend');
+      expect(translated[1].translation).toBe('mendengar · aku · -nya · teman');
       expect(translated[1].translation).not.toContain('indicates possessive');
       expect(translated[1].translation).not.toContain('Bacaan Kana');
       expect(translated[1].translationIsFallback).toBe(true);
@@ -1390,5 +1400,127 @@ describe('M19: Duplicate Song Detection & Best-Lyrics Keeper', () => {
         artist: 'Li-2c',
       })
     ).toBeNull();
+  });
+});
+
+describe('M20: Indonesian Dictionary Cleaning, Radical Localization & Cached Translation', () => {
+  it('cleans CC-CEDICT/JMdict noise, polishes Indonesian glosses, and localizes radicals & etymology offline', () => {
+    const cleaned = cleanDictionaryDefinitions([
+      'CL:個|个[ge4]',
+      'variant of 哭[ku1]',
+      'to have reservations; to hold back; (coll.) to weep',
+      'surname Wang',
+    ]);
+    expect(cleaned).toEqual([
+      'feel hesitant',
+      'restrain oneself',
+      'weep',
+    ]);
+
+    expect(polishIndonesianGloss('untuk menangis')).toBe('menangis');
+    expect(polishIndonesianGloss('memiliki reservasi')).toBe('ragu-ragu / menahan diri');
+    expect(polishIndonesianGloss('untuk sementara')).toBe('untuk sementara');
+
+    expect(getRadicalMeaningId('水')).toBe('air');
+    expect(getRadicalMeaningId('心')).toBe('hati / perasaan');
+    expect(getRadicalMeaningId('亻')).toBe('orang');
+
+    expect(
+      localizeEtymologyHintOffline('pictophonetic • water • meaning: 氵 • sound: 立')
+    ).toEqual({
+      text: 'Piktofonetik · air · makna: 氵 · bunyi: 立',
+      needsOnlineTranslation: false,
+    });
+
+    expect(looksLikeEnglishDefinitions(['to have reservations', 'to hold back'])).toBe(true);
+    expect(looksLikeEnglishDefinitions(['to weep'])).toBe(true);
+    expect(looksLikeEnglishDefinitions(['menyimpan / mempertahankan'])).toBe(false);
+    expect(looksLikeEnglishDefinitions(['jarak'])).toBe(false);
+  });
+
+  it('serves curated Indonesian meanings offline and caches online-enriched WordDetail lookups', async () => {
+    clearIndoDictionaryCacheForTests();
+
+    // Curated particle & common lyric word resolve instantly without network calls
+    const curatedOffline = localizeWordDetailOffline(
+      {
+        word: '保留',
+        pinyin: 'bǎo liú',
+        definitions: ['to have reservations', 'to hold back'],
+        characters: [
+          {
+            char: '保',
+            radical: '亻',
+            radicalMeaning: 'person',
+            decomposition: '⿰亻呆',
+            components: [{ char: '亻', meaning: 'person' }],
+            meaning: 'to safeguard',
+            etymologyHint: 'pictophonetic • person • meaning: 亻 • sound: 呆',
+          },
+        ],
+      },
+      'zh'
+    );
+    expect(curatedOffline.detail.definitions[0]).toContain('menyimpan');
+    expect(curatedOffline.detail.characters[0].radicalMeaning).toBe('orang');
+    expect(curatedOffline.detail.characters[0].components[0].meaning).toBe('orang');
+    expect(curatedOffline.detail.characters[0].etymologyHint).toBe(
+      'Piktofonetik · orang · makna: 亻 · bunyi: 呆'
+    );
+
+    // Uncached word enriches word + char + component meanings via mocked fetch, then reuses cache
+    const origFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fetchCalls++;
+      const url = String(input);
+      if (url.includes('sl=zh-CN')) {
+        return {
+          ok: true,
+          json: async () => [[['langit berbintang', '星空']]],
+        } as Response;
+      }
+      // Batched en->id response: [word gloss 1, char meaning 1]
+      return {
+        ok: true,
+        json: async () => [[['langit penuh bintang\nangkasa luas', 'starry sky\nwide sky']]],
+      } as Response;
+    }) as typeof fetch;
+
+    try {
+      const sampleDetail = {
+        word: '星空',
+        pinyin: 'xīng kōng',
+        definitions: ['starry sky', 'CL:片[pian4]'],
+        characters: [
+          {
+            char: '空',
+            radical: '穴',
+            radicalMeaning: 'cave',
+            decomposition: '⿱穴工',
+            components: [
+              { char: '穴', meaning: 'cave' },
+              { char: '工', meaning: 'work' },
+            ],
+            meaning: 'wide sky',
+          },
+        ],
+      };
+
+      const enriched = await translateWordDetailToIndo(sampleDetail, 'zh');
+      expect(enriched.definitions).toEqual(['langit berbintang', 'langit penuh bintang']);
+      expect(enriched.characters[0].radicalMeaning).toBe('gua / lubang');
+      expect(enriched.characters[0].components[1].meaning).toBe('pekerjaan / tukang');
+      expect(enriched.characters[0].meaning).toBe('angkasa luas');
+      expect(fetchCalls).toBe(2);
+
+      // Second lookup hits cache -> 0 extra network calls
+      const cachedSecond = await translateWordDetailToIndo(sampleDetail, 'zh');
+      expect(cachedSecond.definitions).toEqual(['langit berbintang', 'langit penuh bintang']);
+      expect(fetchCalls).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearIndoDictionaryCacheForTests();
+    }
   });
 });

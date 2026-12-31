@@ -34,7 +34,7 @@ import {
   retokenizeLines,
   type MelodyPhaseKind,
 } from '../../core/lyrics/lrcParser';
-import { translateLyricLines, translatePhrase } from '../../core/lyrics/translator';
+import { translateLyricLines } from '../../core/lyrics/translator';
 import { saveDeck, saveFlashcard, saveSong } from '../../core/storage/db';
 import type {
   AppSettings,
@@ -150,7 +150,6 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
 
   const lineRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
-  const lookupSeqRef = useRef(0);
   const vinylRotorRef = useRef<HTMLSpanElement | null>(null);
   const vinylStateRef = useRef({ angle: 0, vel: 0, isPlaying: false });
   vinylStateRef.current.isPlaying = isPlaying;
@@ -396,31 +395,11 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
     if (settings.autoPauseOnClick && isPlaying) {
       onPause();
     }
-    const reqId = ++lookupSeqRef.current;
     const detail = adapter.lookupWord(word);
     setSelectedWord(word);
     setSelectedSpan(span ?? null);
     setSelectedLine(line);
     setSelectedDetail(detail);
-
-    // If multi-character dragged phrase isn't a single dictionary headword, fetch unified phrase meaning
-    if (detail && detail.isFallback && Array.from(detail.word.trim()).length >= 2) {
-      void translatePhrase(detail.word, 'id', lang)
-        .then((translated) => {
-          if (!translated || lookupSeqRef.current !== reqId) return;
-          setSelectedDetail((curr) => {
-            if (!curr || curr.word !== detail.word) return curr;
-            return {
-              ...curr,
-              definitions: [translated],
-              isFallback: false,
-            };
-          });
-        })
-        .catch(() => {
-          // Keep per-character fallback offline
-        });
-    }
   };
 
   const handleInspectSubChar = (ch: string) => {
@@ -1642,6 +1621,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
             detail={selectedDetail}
             language={lang}
             contextLine={selectedLine?.rawText}
+            contextTranslation={selectedLine?.translation}
             onSelectSubChar={handleInspectSubChar}
             onSaveFlashcard={handleSaveSingleCard}
             alreadySaved={savedTargetsSet.has(selectedDetail.word)}

@@ -1,3 +1,9 @@
+import {
+  CURATED_INDO_WORDS,
+  getCachedIndoDefinitions,
+  polishIndonesianGloss,
+  setCachedIndoDefinitions,
+} from './indoDictionary';
 import { isKanaChar, isLearnableScriptChar } from './lrcParser';
 import type { LanguageAdapter, LyricLine } from '../types';
 
@@ -52,6 +58,19 @@ export function isStaleFallbackTranslation(text?: string): boolean {
 function summarizeTokenGloss(word: string, adapter: LanguageAdapter): string {
   if (Object.prototype.hasOwnProperty.call(COMPACT_PARTICLE_GLOSS, word)) {
     return COMPACT_PARTICLE_GLOSS[word];
+  }
+
+  const lang: 'zh' | 'ja' = adapter.code === 'ja' ? 'ja' : 'zh';
+  const curated = CURATED_INDO_WORDS[lang][word];
+  if (curated && curated.length > 0) {
+    const concise = curated[0].split(/[/(,]/)[0].trim();
+    if (concise) return concise;
+  }
+
+  const cachedIndo = getCachedIndoDefinitions(word, lang);
+  if (cachedIndo && cachedIndo.length > 0) {
+    const concise = cachedIndo[0].split(/[/(,;]/)[0].trim();
+    if (concise) return concise;
   }
 
   const detail = adapter.lookupWord(word);
@@ -157,9 +176,13 @@ export async function translatePhrase(
   const cached = phraseTranslationCache.get(cacheKey);
   if (cached) return cached;
 
-  const translated = (await translateSingleWithRetry(trimmed, targetLang, sourceLang)).trim();
+  const rawTranslated = (await translateSingleWithRetry(trimmed, targetLang, sourceLang)).trim();
+  const translated = targetLang === 'id' ? polishIndonesianGloss(rawTranslated) : rawTranslated;
   if (translated) {
     phraseTranslationCache.set(cacheKey, translated);
+    if (targetLang === 'id') {
+      setCachedIndoDefinitions(trimmed, sourceLang, [translated]);
+    }
   }
   return translated;
 }

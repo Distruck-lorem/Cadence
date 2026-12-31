@@ -1,10 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Clock, Eye, Flame, Home, Info, Layers, Play, Square, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Clock, Eye, Flame, Home, Info, Layers, Loader2, Play, Square, Volume2, VolumeX } from 'lucide-react';
 import { getLanguageAdapter, getScriptLabel, getTtsLang } from '../../core/language/registry';
+import {
+  batchTranslateWordsToIndo,
+  getInstantIndoDefinitions,
+  looksLikeEnglishDefinitions,
+  translateDefinitionsToIndo,
+} from '../../core/lyrics/indoDictionary';
 import {
   isStaleFallbackTranslation,
   translateLyricLines,
-  translatePhrase,
 } from '../../core/lyrics/translator';
 import {
   SHORT_TERM_MAX_MS,
@@ -120,10 +125,13 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
   const [sessionReviewed, setSessionReviewed] = useState(0);
   const [nonAgainCount, setNonAgainCount] = useState(0);
   const [fetchedSentenceTranslation, setFetchedSentenceTranslation] = useState('');
+  const [cardIndoDefs, setCardIndoDefs] = useState<{ cardId: string; definitions: string[] } | null>(
+    null
+  );
+  const [translatingCardDefs, setTranslatingCardDefs] = useState(false);
   const [isSpeakingTts, setIsSpeakingTts] = useState(false);
   const [ttsError, setTtsError] = useState<string | null>(null);
   const sessionStartRef = useRef<number>(Date.now());
-  const lookupSeqRef = useRef(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   // If FlashcardPage mounted while parent queue was still hydrating, populate once while untouched
@@ -198,6 +206,126 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
     setFetchedSentenceTranslation('');
   }, [currentCard?.id]);
 
+  // Silently prefetch natural Indonesian definitions for the active card (still strictly hidden until revealed)
+  useEffect(() => {
+    if (!currentCard) {
+      setCardIndoDefs(null);
+      setTranslatingCardDefs(false);
+      return;
+    }
+
+    let cancelled = false;
+    const cardId = currentCard.id;
+
+    if (currentCard.mode === 'sentence') {
+      const parsedPairs = currentCard.definitions
+        .map((entry) => {
+          const sepIdx = entry.indexOf(': ');
+          if (sepIdx <= 0) return null;
+          return {
+            word: entry.slice(0, sepIdx).trim(),
+            def: entry.slice(sepIdx + 2).trim(),
+          };
+        })
+        .filter((x): x is { word: string; def: string } => x !== null);
+
+      if (parsedPairs.length === 0) {
+        setCardIndoDefs(null);
+        setTranslatingCardDefs(false);
+        return;
+      }
+
+      const instantList = parsedPairs.map((p) => {
+        const inst = getInstantIndoDefinitions(p.word, [p.def], cardLang);
+        return `${p.word} · ${inst.definitions[0] ?? p.def}`;
+      });
+      setCardIndoDefs({ cardId, definitions: instantList });
+
+      const signal = { cancelled: false };
+      setTranslatingCardDefs(true);
+      void batchTranslateWordsToIndo(
+        parsedPairs.map((p) => ({ word: p.word, definitions: [p.def] })),
+        cardLang,
+        { signal }
+      )
+        .then((translatedMap) => {
+          if (cancelled || signal.cancelled) return;
+          const next = parsedPairs.map((p) => {
+            const hit = translatedMap.get(p.word);
+            return `${p.word} · ${hit?.[0] ?? p.def}`;
+          });
+          setCardIndoDefs({ cardId, definitions: next });
+        })
+        .catch(() => {
+          // Keep offline instant list
+        })
+        .finally(() => {
+          if (!cancelled) setTranslatingCardDefs(false);
+        });
+
+      return () => {
+        cancelled = true;
+        signal.cancelled = true;
+      };
+    }
+
+    // Mode: vocab — check curated/cached Indonesian first, or detect raw English CC-CEDICT/JMdict cards
+    const rawLookup = cardAdapter.isReady()
+      ? cardAdapter.lookupWord(currentCard.targetText)?.definitions ?? []
+      : [];
+    const matchesRawEnglish =
+      rawLookup.length > 0 &&
+      currentCard.definitions.length > 0 &&
+      currentCard.definitions[0] === rawLookup[0];
+
+    const instant = getInstantIndoDefinitions(
+      currentCard.targetText,
+      currentCard.definitions,
+      cardLang,
+      { assumeSourceEnglish: matchesRawEnglish }
+    );
+
+    if (instant.isIndonesian) {
+      setCardIndoDefs({ cardId, definitions: instant.definitions });
+      setTranslatingCardDefs(false);
+      return;
+    }
+
+    const shouldTranslate =
+      matchesRawEnglish ||
+      looksLikeEnglishDefinitions(currentCard.definitions) ||
+      currentCard.definitions.length === 0;
+
+    setCardIndoDefs({ cardId, definitions: instant.definitions });
+    if (!shouldTranslate) {
+      setTranslatingCardDefs(false);
+      return;
+    }
+
+    setTranslatingCardDefs(true);
+    void translateDefinitionsToIndo(
+      currentCard.targetText,
+      currentCard.definitions.length > 0 ? currentCard.definitions : rawLookup,
+      cardLang,
+      { forceTranslate: true }
+    )
+      .then((indoDefs) => {
+        if (!cancelled && indoDefs.length > 0) {
+          setCardIndoDefs({ cardId, definitions: indoDefs });
+        }
+      })
+      .catch(() => {
+        // Keep cleaned offline definitions
+      })
+      .finally(() => {
+        if (!cancelled) setTranslatingCardDefs(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentCard, cardAdapter, cardLang]);
+
   useEffect(() => {
     if (!currentCard || !revealed || storedSentenceTranslation) return;
     let cancelled = false;
@@ -263,33 +391,12 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
 
   const handleInspectWord = useCallback(
     (word: string, spanInfo?: { scope: 'target' | 'context'; span: DragSpan }) => {
-      const reqId = ++lookupSeqRef.current;
       const detail = cardAdapter.lookupWord(word);
       if (!detail) return;
-
       setInspectedSpan(spanInfo ?? null);
       setInspectedDetail(detail);
-
-      // Fetch unified Indonesian phrase meaning if dragged words aren't a single dictionary headword
-      if (detail.isFallback && Array.from(detail.word.trim()).length >= 2) {
-        void translatePhrase(detail.word, 'id', cardLang)
-          .then((translated) => {
-            if (!translated || lookupSeqRef.current !== reqId) return;
-            setInspectedDetail((curr) => {
-              if (!curr || curr.word !== detail.word) return curr;
-              return {
-                ...curr,
-                definitions: [translated],
-                isFallback: false,
-              };
-            });
-          })
-          .catch(() => {
-            // Keep offline per-char gloss fallback
-          });
-      }
     },
-    [cardAdapter, cardLang]
+    [cardAdapter]
   );
 
   const targetDrag = useDragMergeSelection({
@@ -1033,13 +1140,26 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
                     </div>
                   )}
                   <div className="mt-2 space-y-1 text-base font-medium text-[#F8F8FA] sm:text-lg">
-                    {currentCard.definitions.length > 0 ? (
-                      currentCard.definitions.map((d, i) => <div key={i}>{d}</div>)
-                    ) : (
-                      <div className="text-sm text-[#9A9AA6]">
-                        Klik huruf Hanzi di atas untuk melihat detail per karakter.
+                    {translatingCardDefs && (
+                      <div className="mb-1 inline-flex items-center gap-1.5 text-[11px] font-normal text-[#22D3EE]">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>Menyiapkan arti Bahasa Indonesia...</span>
                       </div>
                     )}
+                    {(() => {
+                      const activeDefs =
+                        cardIndoDefs?.cardId === currentCard.id
+                          ? cardIndoDefs.definitions
+                          : currentCard.definitions;
+                      if (activeDefs.length > 0) {
+                        return activeDefs.map((d, i) => <div key={i}>{d}</div>);
+                      }
+                      return (
+                        <div className="text-sm text-[#9A9AA6]">
+                          Klik huruf {scriptLabel} di atas untuk melihat detail per karakter.
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -1195,6 +1315,7 @@ export const FlashcardPage: React.FC<FlashcardPageProps> = ({
           detail={inspectedDetail}
           language={cardLang}
           contextLine={currentCard.lineText}
+          contextTranslation={sentenceTranslation}
           onSelectSubChar={(ch) => handleInspectWord(ch)}
           onAudioStart={onPauseVideo}
           onClose={() => {

@@ -1,7 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { BookmarkPlus, Check, Layers, Sparkles, Volume2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BookmarkPlus, Check, Layers, Loader2, Sparkles, Volume2, X } from 'lucide-react';
 import { getScriptLabel, getTtsLang } from '../../core/language/registry';
 import { IDS_OPERATOR_LABELS } from '../../core/language/radicals';
+import {
+  localizeWordDetailOffline,
+  translateWordDetailToIndo,
+} from '../../core/lyrics/indoDictionary';
+import { isStaleFallbackTranslation } from '../../core/lyrics/translator';
 import { speakMandarin } from '../../core/tts/ttsService';
 import type { CharBreakdown, WordDetail } from '../../core/types';
 import { useBackButtonLayer } from '../hooks/useBackButtonLayer';
@@ -10,6 +15,7 @@ interface WordInspectorProps {
   detail: WordDetail | null;
   language?: 'zh' | 'ja';
   contextLine?: string;
+  contextTranslation?: string;
   onSelectSubChar?: (char: string) => void;
   onSaveFlashcard?: (detail: WordDetail) => Promise<void> | void;
   alreadySaved?: boolean;
@@ -120,6 +126,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   detail,
   language = 'zh',
   contextLine,
+  contextTranslation,
   onSelectSubChar,
   onSaveFlashcard,
   alreadySaved,
@@ -129,9 +136,53 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
 }) => {
   const [justSaved, setJustSaved] = useState(false);
   const [speakingRate, setSpeakingRate] = useState<number | null>(null);
+  const [enrichedDetail, setEnrichedDetail] = useState<WordDetail | null>(null);
+  const [translatingIndo, setTranslatingIndo] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
   );
+
+  const offlineLocalized = useMemo(
+    () => (detail ? localizeWordDetailOffline(detail, language) : null),
+    [detail, language]
+  );
+
+  useEffect(() => {
+    if (!detail || !offlineLocalized) {
+      setEnrichedDetail(null);
+      setTranslatingIndo(false);
+      return;
+    }
+
+    if (!offlineLocalized.needsOnline) {
+      setEnrichedDetail(offlineLocalized.detail);
+      setTranslatingIndo(false);
+      return;
+    }
+
+    let cancelled = false;
+    setEnrichedDetail(offlineLocalized.detail);
+    setTranslatingIndo(true);
+
+    void translateWordDetailToIndo(detail, language)
+      .then((translated) => {
+        if (!cancelled) {
+          setEnrichedDetail(translated);
+        }
+      })
+      .catch(() => {
+        // Keep clean offline Indonesian fallback
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setTranslatingIndo(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [detail, language, offlineLocalized]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || presentation === 'modal') return;
@@ -149,15 +200,20 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
     'word-inspector'
   );
 
-  if (!detail) return null;
+  if (!detail || !offlineLocalized) return null;
 
+  const activeDetail = enrichedDetail ?? offlineLocalized.detail;
   const ttsLang = getTtsLang(language);
   const scriptLabel = getScriptLabel(language);
+  const cleanContextTranslation =
+    contextTranslation && !isStaleFallbackTranslation(contextTranslation)
+      ? contextTranslation.trim()
+      : '';
 
   const handleSpeak = (rate: number) => {
     onAudioStart?.();
     setSpeakingRate(rate);
-    speakMandarin(detail.word, {
+    speakMandarin(activeDetail.word, {
       rate,
       lang: ttsLang,
       onEnd: () => setSpeakingRate(null),
@@ -167,7 +223,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
 
   const handleSave = async () => {
     if (!onSaveFlashcard) return;
-    await onSaveFlashcard(detail);
+    await onSaveFlashcard(activeDetail);
     setJustSaved(true);
     window.setTimeout(() => setJustSaved(false), 1800);
   };
@@ -198,14 +254,16 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
         <div>
           <div className="flex flex-wrap items-baseline gap-2">
             <h3 className="hanzi-font text-4xl font-bold tracking-tight text-[#F8F8FA]">
-              {detail.word}
+              {activeDetail.word}
             </h3>
-            {detail.traditional && detail.traditional !== detail.word && (
-              <span className="hanzi-font text-lg text-[#9A9AA6]">({detail.traditional})</span>
+            {activeDetail.traditional && activeDetail.traditional !== activeDetail.word && (
+              <span className="hanzi-font text-lg text-[#9A9AA6]">
+                ({activeDetail.traditional})
+              </span>
             )}
           </div>
           <p className="pinyin-font mt-1 text-base font-semibold text-[#22D3EE]">
-            {detail.pinyin}
+            {activeDetail.pinyin}
           </p>
         </div>
 
@@ -239,11 +297,19 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
 
       {/* Definitions */}
       <div className="rounded-2xl border border-white/[0.06] bg-[#1D1D22] p-3.5">
-        <div className="mb-1.5 font-dotmatrix text-[10px] uppercase tracking-wider text-[#5A5A66]">
-          ARTI {detail.isFallback ? '· PER KARAKTER' : ''}
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <span className="font-dotmatrix text-[10px] uppercase tracking-wider text-[#5A5A66]">
+            ARTI {activeDetail.isFallback ? '· PER KARAKTER' : '· INDONESIA'}
+          </span>
+          {translatingIndo && (
+            <span className="inline-flex items-center gap-1 text-[10px] text-[#22D3EE]">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>Menerjemahkan...</span>
+            </span>
+          )}
         </div>
-        <ul className="list-disc space-y-1 pl-4 text-sm text-[#F8F8FA]">
-          {detail.definitions.map((def, idx) => (
+        <ul className="list-disc space-y-1 pl-4 text-sm leading-relaxed text-[#F8F8FA]">
+          {activeDetail.definitions.map((def, idx) => (
             <li key={idx}>{def}</li>
           ))}
         </ul>
@@ -251,20 +317,27 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
 
       {contextLine && (
         <div className="rounded-2xl border border-white/[0.06] bg-[#1D1D22]/60 px-3.5 py-2.5 text-xs text-[#9A9AA6]">
-          <span className="font-dotmatrix text-[10px] uppercase text-[#5A5A66]">KONTEKS · </span>
-          <span className="hanzi-font text-sm text-[#F8F8FA]">{contextLine}</span>
+          <div>
+            <span className="font-dotmatrix text-[10px] uppercase text-[#5A5A66]">KONTEKS · </span>
+            <span className="hanzi-font text-sm text-[#F8F8FA]">{contextLine}</span>
+          </div>
+          {cleanContextTranslation && (
+            <p className="mt-1.5 border-t border-white/[0.05] pt-1.5 text-xs leading-relaxed text-[#9A9AA6]">
+              {cleanContextTranslation}
+            </p>
+          )}
         </div>
       )}
 
       {/* Character Radical & Component Breakdown */}
-      {detail.characters.length > 0 && (
+      {activeDetail.characters.length > 0 && (
         <div className="space-y-2.5">
           <div className="flex items-center gap-1.5 font-dotmatrix text-[10px] uppercase tracking-wider text-[#9A9AA6]">
             <Layers className="h-3.5 w-3.5 text-[#22D3EE]" />
-            <span>RADIKAL &amp; KOMPONEN ({detail.characters.length})</span>
+            <span>RADIKAL &amp; KOMPONEN ({activeDetail.characters.length})</span>
           </div>
           <div className="space-y-2.5">
-            {detail.characters.map((ch, idx) => (
+            {activeDetail.characters.map((ch, idx) => (
               <CharCard
                 key={`${ch.char}_${idx}`}
                 item={ch}

@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Layers } from 'lucide-react';
+import { Check, Layers, Loader2 } from 'lucide-react';
 import {
   buildDeckCandidates,
   createDeckAndCardsFromCandidates,
   type CandidateCardItem,
 } from '../../core/deck-builder/deckBuilder';
 import { getLanguageAdapter } from '../../core/language/registry';
+import {
+  batchTranslateWordsToIndo,
+  getInstantIndoDefinitions,
+} from '../../core/lyrics/indoDictionary';
 import { saveDeckWithCards } from '../../core/storage/db';
 import type { DeckMode, Flashcard, Song } from '../../core/types';
 import { DotMatrixCounter, OledModalShell } from './DotMatrixPrimitives';
@@ -23,20 +27,85 @@ export const DeckBuilderModal: React.FC<DeckBuilderModalProps> = ({
   onClose,
   onCreated,
 }) => {
-  const adapter = getLanguageAdapter(song.language ?? 'zh');
+  const songLang: 'zh' | 'ja' = song.language ?? 'zh';
+  const adapter = getLanguageAdapter(songLang);
   const [mode, setMode] = useState<DeckMode>('vocab');
   const [hideLearned, setHideLearned] = useState(true);
   const [deckTitle, setDeckTitle] = useState(`${song.title} (Kosakata)`);
+
+  const localizeCandidatesInstant = (
+    built: CandidateCardItem[],
+    targetMode: DeckMode
+  ): CandidateCardItem[] =>
+    built.map((item) => {
+      if (targetMode === 'vocab') {
+        const instant = getInstantIndoDefinitions(item.targetText, item.definitions, songLang, {
+          assumeSourceEnglish: true,
+        });
+        return { ...item, definitions: instant.definitions };
+      }
+      // Sentence mode: show Indonesian line translation when available, plus Indonesian word glosses
+      const localizedGloss = item.definitions.map((entry) => {
+        const sepIdx = entry.indexOf(': ');
+        if (sepIdx <= 0) return entry;
+        const word = entry.slice(0, sepIdx).trim();
+        const rawDef = entry.slice(sepIdx + 2).trim();
+        const instant = getInstantIndoDefinitions(word, [rawDef], songLang, {
+          assumeSourceEnglish: true,
+        });
+        return instant.definitions[0] ? `${word}: ${instant.definitions[0]}` : entry;
+      });
+      return { ...item, definitions: localizedGloss };
+    });
+
   const [candidates, setCandidates] = useState<CandidateCardItem[]>(() =>
-    buildDeckCandidates(song, 'vocab', adapter, existingCards)
+    localizeCandidatesInstant(buildDeckCandidates(song, 'vocab', adapter, existingCards), 'vocab')
   );
+  const [translatingDefs, setTranslatingDefs] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setDeckTitle(`${song.title} (${mode === 'vocab' ? 'Kosakata' : 'Kalimat'})`);
-    const built = buildDeckCandidates(song, mode, getLanguageAdapter(song.language ?? 'zh'), existingCards);
+    const built = localizeCandidatesInstant(
+      buildDeckCandidates(song, mode, getLanguageAdapter(songLang), existingCards),
+      mode
+    );
     setCandidates(built);
-  }, [song, mode, existingCards]);
+
+    if (mode !== 'vocab') {
+      setTranslatingDefs(false);
+      return;
+    }
+
+    const signal = { cancelled: false };
+    setTranslatingDefs(true);
+    void batchTranslateWordsToIndo(
+      built.map((c) => ({ word: c.targetText, definitions: c.definitions })),
+      songLang,
+      {
+        signal,
+        onChunkTranslated: (partial) => {
+          if (signal.cancelled) return;
+          setCandidates((prev) =>
+            prev.map((item) => {
+              const hit = partial.get(item.targetText.trim());
+              return hit ? { ...item, definitions: hit } : item;
+            })
+          );
+        },
+      }
+    )
+      .catch(() => {
+        // Keep offline cleaned definitions
+      })
+      .finally(() => {
+        if (!signal.cancelled) setTranslatingDefs(false);
+      });
+
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [song, songLang, mode, existingCards]);
 
   const visibleCandidates = useMemo(() => {
     return hideLearned ? candidates.filter((c) => !c.alreadyLearned) : candidates;
@@ -209,11 +278,15 @@ export const DeckBuilderModal: React.FC<DeckBuilderModalProps> = ({
                     </span>
                   )}
                 </div>
-                {item.definitions.length > 0 && (
+                {mode === 'sentence' && item.lineTranslation ? (
+                  <div className="mt-0.5 truncate text-xs text-[#9A9AA6]">
+                    {item.lineTranslation}
+                  </div>
+                ) : item.definitions.length > 0 ? (
                   <div className="mt-0.5 truncate text-xs text-[#9A9AA6]">
                     {item.definitions[0]}
                   </div>
-                )}
+                ) : null}
               </div>
             </button>
           ))
@@ -222,10 +295,16 @@ export const DeckBuilderModal: React.FC<DeckBuilderModalProps> = ({
 
       {/* Footer */}
       <div className="flex items-center justify-between border-t border-white/[0.07] px-5 py-3.5">
-        <div className="flex items-baseline gap-1.5 text-xs text-[#9A9AA6]">
+        <div className="flex flex-wrap items-baseline gap-1.5 text-xs text-[#9A9AA6]">
           <span>Dipilih</span>
           <DotMatrixCounter value={selectedCount} className="text-base font-bold text-[#F8F8FA]" />
           <span>kartu</span>
+          {translatingDefs && (
+            <span className="ml-1 inline-flex items-center gap-1 text-[10px] text-[#22D3EE]">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>Terjemah ID...</span>
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button
