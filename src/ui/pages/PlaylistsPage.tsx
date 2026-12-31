@@ -251,35 +251,35 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 pb-28 lg:pb-10">
-      {/* Bold Top Page Switcher (Non-Capsule: Daftar Musik | Playlist | Favorit) */}
+      {/* Bold Top Page Switcher (Non-Capsule: Musik | Playlist | Favorit) */}
       <div
         role="tablist"
         aria-label="Halaman Musik"
-        className="grid grid-cols-3 gap-2 rounded-xl border-2 border-white/[0.14] bg-[#0B0B0F] p-2"
+        className="grid grid-cols-3 gap-1.5 rounded-xl border-2 border-white/[0.14] bg-[#0B0B0F] p-1.5 sm:gap-2 sm:p-2"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'songs'}
           onClick={() => setActiveTab('songs')}
-          className={`flex min-h-[58px] cursor-pointer flex-col justify-between rounded-lg border-2 px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22D3EE] sm:px-4 ${
+          className={`flex min-h-[60px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 px-2 py-2 text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#22D3EE] sm:min-h-[62px] sm:items-stretch sm:justify-between sm:gap-0 sm:px-4 sm:py-2.5 sm:text-left ${
             activeTab === 'songs'
               ? 'border-[#22D3EE] bg-[#22D3EE] text-[#08080A]'
               : 'border-white/[0.1] bg-[#16161C] text-[#F8F8FA] hover:border-white/[0.28] hover:bg-[#1E1E26]'
           }`}
         >
-          <div className="flex w-full items-center justify-between gap-1.5">
+          <div className="flex items-center justify-center gap-1.5 sm:w-full sm:justify-between">
             <span className="inline-flex items-center gap-1.5">
               <Music2
-                className={`h-4 w-4 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${
                   activeTab === 'songs' ? 'text-[#08080A]' : 'text-[#22D3EE]'
                 }`}
                 aria-hidden="true"
               />
-              <span className="truncate text-xs font-extrabold sm:text-sm">Musik</span>
+              <span className="text-xs font-extrabold leading-none sm:text-sm">Musik</span>
             </span>
             <span
-              className={`rounded-md border px-1.5 py-0.5 font-dotmatrix text-[11px] font-bold ${
+              className={`hidden rounded-md border px-1.5 py-0.5 font-dotmatrix text-[11px] font-bold sm:inline-flex ${
                 activeTab === 'songs'
                   ? 'border-[#08080A]/20 bg-[#08080A]/15 text-[#08080A]'
                   : 'border-white/[0.12] bg-[#0B0B0F] text-[#F8F8FA]'
@@ -288,6 +288,13 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
               {songs.length}
             </span>
           </div>
+          <span
+            className={`font-dotmatrix text-xs font-bold leading-none sm:hidden ${
+              activeTab === 'songs' ? 'text-[#08080A]/80' : 'text-[#9A9AA6]'
+            }`}
+          >
+            {songs.length}
+          </span>
           <span
             className={`mt-1 hidden text-[11px] font-semibold sm:block ${
               activeTab === 'songs' ? 'text-[#08080A]/80' : 'text-[#9A9AA6]'
@@ -302,24 +309,24 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
           role="tab"
           aria-selected={activeTab === 'playlists'}
           onClick={() => setActiveTab('playlists')}
-          className={`flex min-h-[58px] cursor-pointer flex-col justify-between rounded-lg border-2 px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2DD4BF] sm:px-4 ${
+          className={`flex min-h-[60px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 px-2 py-2 text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2DD4BF] sm:min-h-[62px] sm:items-stretch sm:justify-between sm:gap-0 sm:px-4 sm:py-2.5 sm:text-left ${
             activeTab === 'playlists'
               ? 'border-[#2DD4BF] bg-[#2DD4BF] text-[#08080A]'
               : 'border-white/[0.1] bg-[#16161C] text-[#F8F8FA] hover:border-white/[0.28] hover:bg-[#1E1E26]'
           }`}
         >
-          <div className="flex w-full items-center justify-between gap-1.5">
+          <div className="flex items-center justify-center gap-1.5 sm:w-full sm:justify-between">
             <span className="inline-flex items-center gap-1.5">
               <Disc3
-                className={`h-4 w-4 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${
                   activeTab === 'playlists' ? 'text-[#08080A]' : 'text-[#2DD4BF]'
                 }`}
                 aria-hidden="true"
               />
-              <span className="truncate text-xs font-extrabold sm:text-sm">Playlist</span>
+              <span className="text-xs font-extrabold leading-none sm:text-sm">Playlist</span>
             </span>
             <span
-              className={`rounded-md border px-1.5 py-0.5 font-dotmatrix text-[11px] font-bold ${
+              className={`hidden rounded-md border px-1.5 py-0.5 font-dotmatrix text-[11px] font-bold sm:inline-flex ${
                 activeTab === 'playlists'
                   ? 'border-[#08080A]/20 bg-[#08080A]/15 text-[#08080A]'
                   : 'border-white/[0.12] bg-[#0B0B0F] text-[#F8F8FA]'
@@ -328,6 +335,13 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
               {playlists.length}
             </span>
           </div>
+          <span
+            className={`font-dotmatrix text-xs font-bold leading-none sm:hidden ${
+              activeTab === 'playlists' ? 'text-[#08080A]/80' : 'text-[#9A9AA6]'
+            }`}
+          >
+            {playlists.length}
+          </span>
           <span
             className={`mt-1 hidden text-[11px] font-semibold sm:block ${
               activeTab === 'playlists' ? 'text-[#08080A]/80' : 'text-[#9A9AA6]'
@@ -342,16 +356,16 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
           role="tab"
           aria-selected={activeTab === 'favorites'}
           onClick={() => setActiveTab('favorites')}
-          className={`flex min-h-[58px] cursor-pointer flex-col justify-between rounded-lg border-2 px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F59E0B] sm:px-4 ${
+          className={`flex min-h-[60px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 px-2 py-2 text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F59E0B] sm:min-h-[62px] sm:items-stretch sm:justify-between sm:gap-0 sm:px-4 sm:py-2.5 sm:text-left ${
             activeTab === 'favorites'
               ? 'border-[#F59E0B] bg-[#F59E0B] text-[#08080A]'
               : 'border-white/[0.1] bg-[#16161C] text-[#F8F8FA] hover:border-white/[0.28] hover:bg-[#1E1E26]'
           }`}
         >
-          <div className="flex w-full items-center justify-between gap-1.5">
+          <div className="flex items-center justify-center gap-1.5 sm:w-full sm:justify-between">
             <span className="inline-flex items-center gap-1.5">
               <Star
-                className={`h-4 w-4 shrink-0 ${
+                className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${
                   activeTab === 'favorites'
                     ? 'fill-current text-[#08080A]'
                     : favoriteSongs.length > 0
@@ -360,10 +374,10 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
                 }`}
                 aria-hidden="true"
               />
-              <span className="truncate text-xs font-extrabold sm:text-sm">Favorit</span>
+              <span className="text-xs font-extrabold leading-none sm:text-sm">Favorit</span>
             </span>
             <span
-              className={`rounded-md border px-1.5 py-0.5 font-dotmatrix text-[11px] font-bold ${
+              className={`hidden rounded-md border px-1.5 py-0.5 font-dotmatrix text-[11px] font-bold sm:inline-flex ${
                 activeTab === 'favorites'
                   ? 'border-[#08080A]/20 bg-[#08080A]/15 text-[#08080A]'
                   : 'border-white/[0.12] bg-[#0B0B0F] text-[#F8F8FA]'
@@ -372,6 +386,13 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
               {favoriteSongs.length}
             </span>
           </div>
+          <span
+            className={`font-dotmatrix text-xs font-bold leading-none sm:hidden ${
+              activeTab === 'favorites' ? 'text-[#08080A]/80' : 'text-[#9A9AA6]'
+            }`}
+          >
+            {favoriteSongs.length}
+          </span>
           <span
             className={`mt-1 hidden text-[11px] font-semibold sm:block ${
               activeTab === 'favorites' ? 'text-[#08080A]/80' : 'text-[#9A9AA6]'
