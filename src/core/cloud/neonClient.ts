@@ -135,6 +135,29 @@ export async function signInWithEmail(params: {
   return session;
 }
 
+export async function signInWithGoogle(callbackURL?: string): Promise<void> {
+  if (!neon) {
+    throw new Error('Konfigurasi Neon Auth belum tersedia (.env).');
+  }
+  const targetCallback =
+    callbackURL ||
+    (typeof window !== 'undefined' ? window.location.origin : 'https://cadence-two-blond.vercel.app');
+  const res = await neon.auth.signIn.social({
+    provider: 'google',
+    callbackURL: targetCallback,
+  });
+  if (res && typeof res === 'object' && 'error' in res && res.error) {
+    throw res.error;
+  }
+  const maybeUrl =
+    res && typeof res === 'object' && 'data' in res && res.data && typeof res.data === 'object' && 'url' in res.data
+      ? (res.data as { url?: string }).url
+      : undefined;
+  if (maybeUrl && typeof window !== 'undefined') {
+    window.location.assign(maybeUrl);
+  }
+}
+
 export async function signOutCloud(): Promise<void> {
   if (!neon) return;
   try {

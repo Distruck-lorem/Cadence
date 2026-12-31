@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Disc3, ExternalLink, Loader2, Minus, RotateCw, X } from 'lucide-react';
+import {
+  clampVideoAnchorRect,
+  type VideoAnchorRect,
+} from '../../core/player/studioLayout';
 import { PlayPauseIcon } from './DotMatrixPrimitives';
 
 interface MiniPlayerProps {
@@ -10,6 +14,8 @@ interface MiniPlayerProps {
   isPlaying?: boolean;
   isDemoVideo?: boolean;
   mode?: 'studio' | 'flashcard' | 'background';
+  studioMediaMode?: 'song' | 'video';
+  studioAnchorRect?: VideoAnchorRect | null;
   songTitle?: string;
   expanded?: boolean;
   onMinimize?: () => void;
@@ -27,6 +33,8 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   isPlaying = false,
   isDemoVideo,
   mode = 'studio',
+  studioMediaMode = 'song',
+  studioAnchorRect = null,
   songTitle,
   expanded = false,
   onMinimize,
@@ -48,28 +56,55 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
 
   const isFlashcard = mode === 'flashcard';
   const isBackground = mode === 'background';
+  const isStudio = mode === 'studio';
+  const isStudioAnchoredVideo = isStudio && studioMediaMode === 'video' && Boolean(studioAnchorRect);
+  const isStudioHiddenAudio = isStudio && studioMediaMode === 'song' && !errorMsg;
   // During Flashcard Review on mobile, keep clip audio running silently in the background
   // so the video box never pops up over the Hanzi or lyric context (only surface on error or explicit expand).
   const showCompactOverlay = expanded || Boolean(errorMsg);
   const ytWatchUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
+  const clampedAnchor =
+    isStudioAnchoredVideo && studioAnchorRect && typeof window !== 'undefined'
+      ? clampVideoAnchorRect(studioAnchorRect, window.innerWidth, window.innerHeight)
+      : null;
+
   // Never use display:none or scale transforms on the >= 200x200px YouTube IFrame so Android/Chrome keeps its GPU surface alive
-  const wrapperClass = isFlashcard
-    ? showCompactOverlay
-      ? 'fixed bottom-[82px] right-3 z-30 w-[216px] shrink-0 transition-opacity duration-200 sm:bottom-4 sm:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
-      : 'fixed bottom-0 right-0 -z-10 w-[216px] shrink-0 opacity-[0.01] pointer-events-none transition-opacity duration-200 lg:z-30 lg:bottom-4 lg:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
-    : isBackground
-      ? 'fixed bottom-0 right-0 -z-10 w-[216px] opacity-[0.01] pointer-events-none transition-opacity duration-300 lg:z-30 lg:bottom-4 lg:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
-      : 'mx-auto w-[216px] shrink-0 lg:fixed lg:bottom-4 lg:right-4 lg:z-30 lg:mx-0 lg:w-[230px]';
+  const wrapperClass = isStudioAnchoredVideo
+    ? 'fixed z-40 transition-[top,left,width,height,opacity] duration-200 ease-out'
+    : isStudioHiddenAudio
+      ? 'fixed bottom-0 right-0 -z-10 w-[216px] shrink-0 opacity-[0.01] pointer-events-none'
+      : isStudio
+        ? 'fixed bottom-[96px] right-4 z-40 w-[230px] shrink-0'
+        : isFlashcard
+          ? showCompactOverlay
+            ? 'fixed bottom-[82px] right-3 z-30 w-[216px] shrink-0 transition-opacity duration-200 sm:bottom-4 sm:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
+            : 'fixed bottom-0 right-0 -z-10 w-[216px] shrink-0 opacity-[0.01] pointer-events-none transition-opacity duration-200 lg:z-30 lg:bottom-4 lg:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
+          : isBackground
+            ? 'fixed bottom-0 right-0 -z-10 w-[216px] opacity-[0.01] pointer-events-none transition-opacity duration-300 lg:z-30 lg:bottom-4 lg:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
+            : 'mx-auto w-[216px] shrink-0 lg:fixed lg:bottom-4 lg:right-4 lg:z-30 lg:mx-0 lg:w-[230px]';
+
+  const wrapperStyle: React.CSSProperties | undefined = clampedAnchor
+    ? {
+        top: clampedAnchor.top,
+        left: clampedAnchor.left,
+        width: clampedAnchor.width,
+        height: clampedAnchor.height,
+      }
+    : undefined;
 
   return (
     <>
-      <div data-miniplayer-root={mode} className={wrapperClass}>
+      <div data-miniplayer-root={mode} style={wrapperStyle} className={wrapperClass}>
         <div
-          className={`overflow-hidden rounded-[18px] border bg-[#141417] p-2 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            isPlaying
-              ? 'border-[#22D3EE]/30 shadow-[0_12px_28px_rgba(0,0,0,0.65),0_0_14px_rgba(34,211,238,0.12)]'
-              : 'border-white/[0.08] shadow-xl'
+          className={`overflow-hidden border bg-[#141417] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            isStudioAnchoredVideo
+              ? 'h-full w-full rounded-[22px] border-white/20 bg-black p-0 shadow-[0_24px_64px_rgba(0,0,0,0.65)]'
+              : `rounded-[18px] p-2 ${
+                  isPlaying
+                    ? 'border-[#22D3EE]/30 shadow-[0_12px_28px_rgba(0,0,0,0.65),0_0_14px_rgba(34,211,238,0.12)]'
+                    : 'border-white/[0.08] shadow-xl'
+                }`
           }`}
         >
           {isBackground && (
@@ -133,7 +168,13 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
           )}
 
           {/* Strictly >= 200x200px YouTube IFrame container */}
-          <div className="relative mx-auto h-[200px] w-[200px] overflow-hidden rounded-[12px] border border-white/[0.06] bg-black lg:h-[202px] lg:w-[214px]">
+          <div
+            className={`relative overflow-hidden bg-black ${
+              isStudioAnchoredVideo
+                ? 'h-full w-full min-h-[200px] min-w-[200px] rounded-[20px]'
+                : 'mx-auto h-[200px] w-[200px] rounded-[12px] border border-white/[0.06] lg:h-[202px] lg:w-[214px]'
+            }`}
+          >
             <div ref={containerRef} className="h-full w-full" />
 
             {!isReady && !errorMsg && (

@@ -54,6 +54,17 @@ import {
   getAeriDepthStyle,
 } from '../lyrics/aeriAnimation';
 import { buildPlaylistOrder, stepPlaylistOrder } from '../player/playlistQueue';
+import {
+  clampVideoAnchorRect,
+  computeSeekSeconds,
+  formatPlayerTime,
+  getSongArtworkUrl,
+} from '../player/studioLayout';
+import {
+  parseYouTubePlaylistItemsResponse,
+  parseYouTubePlaylistsResponse,
+} from '../cloud/youtubeAuth';
+import { isTauriRuntime } from '../platform/tauriBridge';
 import { isStaleFallbackTranslation, translateLyricLines } from '../lyrics/translator';
 import { extractYouTubeVideoId, parseYouTubeInput } from '../player/youtube';
 import {
@@ -1522,5 +1533,86 @@ describe('M20: Indonesian Dictionary Cleaning, Radical Localization & Cached Tra
       globalThis.fetch = origFetch;
       clearIndoDictionaryCacheForTests();
     }
+  });
+});
+
+describe('M21: Immersive Music Player Helpers (Seek Clamp, >=200px Video Anchor, Artwork)', () => {
+  it('clamps seek ratios safely, enforces >= 200x200px video anchor bounds, and formats player clock', () => {
+    expect(computeSeekSeconds(0.5, 240)).toBe(120);
+    expect(computeSeekSeconds(-0.2, 240)).toBe(0);
+    expect(computeSeekSeconds(1.4, 240)).toBe(240);
+    expect(computeSeekSeconds(0.5, 0)).toBe(0);
+
+    // Undersized anchor rect gets clamped up to >= 200x200 and kept inside viewport
+    const clamped = clampVideoAnchorRect(
+      { top: 580, left: 320, width: 150, height: 140 },
+      390,
+      700
+    );
+    expect(clamped.width).toBe(200);
+    expect(clamped.height).toBe(200);
+    expect(clamped.left).toBe(190);
+    expect(clamped.top).toBe(500);
+
+    expect(formatPlayerTime(87)).toBe('1:27');
+    expect(formatPlayerTime(244)).toBe('4:04');
+    expect(formatPlayerTime(-5)).toBe('0:00');
+    expect(getSongArtworkUrl('dQw4w9WgXcQ')).toContain('dQw4w9WgXcQ/hqdefault.jpg');
+    expect(isTauriRuntime()).toBe(false);
+  });
+});
+
+describe('M22: YouTube Data API v3 Playlist & Track Parsers', () => {
+  it('prepends Liked Music playlist and filters out deleted/private videos cleanly', () => {
+    const playlists = parseYouTubePlaylistsResponse({
+      items: [
+        {
+          id: 'PL123',
+          snippet: { title: 'Mandopop Favorit', thumbnails: { medium: { url: 'https://img/a.jpg' } } },
+          contentDetails: { itemCount: 18 },
+        },
+      ],
+    });
+    expect(playlists).toHaveLength(2);
+    expect(playlists[0].id).toBe('LL');
+    expect(playlists[1]).toEqual({
+      id: 'PL123',
+      title: 'Mandopop Favorit',
+      itemCount: 18,
+      thumbnailUrl: 'https://img/a.jpg',
+    });
+
+    const tracks = parseYouTubePlaylistItemsResponse({
+      items: [
+        {
+          snippet: {
+            title: '兜圈',
+            videoOwnerChannelTitle: 'Yoga Lin - Topic',
+            resourceId: { videoId: 'vid001' },
+            thumbnails: { high: { url: 'https://img/1.jpg' } },
+          },
+        },
+        {
+          snippet: {
+            title: 'Deleted video',
+            resourceId: { videoId: 'vid002' },
+          },
+        },
+        {
+          snippet: {
+            title: '[Private video]',
+            resourceId: { videoId: 'vid003' },
+          },
+        },
+      ],
+    });
+    expect(tracks).toEqual([
+      {
+        videoId: 'vid001',
+        title: '兜圈',
+        artist: 'Yoga Lin',
+        thumbnailUrl: 'https://img/1.jpg',
+      },
+    ]);
   });
 });

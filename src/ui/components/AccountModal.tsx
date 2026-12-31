@@ -3,6 +3,8 @@ import {
   Check,
   Cloud,
   CloudOff,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Flame,
@@ -16,13 +18,28 @@ import {
   User,
   UserCheck,
   UserPlus,
+  Youtube,
 } from 'lucide-react';
 import {
   mapAuthErrorMessage,
   signInWithEmail,
+  signInWithGoogle,
   signUpWithEmail,
   type CloudUser,
 } from '../../core/cloud/neonClient';
+import {
+  connectYouTubeWithOAuth,
+  fetchMyYouTubePlaylists,
+  fetchYouTubePlaylistTracks,
+  getSavedGoogleClientId,
+  readYouTubeOAuthSession,
+  saveGoogleClientId,
+  saveYouTubeOAuthSession,
+  type YouTubeOAuthSession,
+  type YouTubeTrackCandidate,
+  type YouTubeUserPlaylist,
+} from '../../core/cloud/youtubeAuth';
+import { isTauriRuntime, openNativeYouTubeLogin } from '../../core/platform/tauriBridge';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from '../../core/srs/streakEngine';
 import {
   createAccount,
@@ -57,6 +74,7 @@ interface AccountModalProps {
   onManualSync: () => Promise<void>;
   onMigrateLocalToCloud: () => Promise<void>;
   onAccountChanged: () => Promise<void>;
+  onImportYouTubeTracks?: (playlistTitle: string, tracks: YouTubeTrackCandidate[]) => Promise<number>;
   onClose: () => void;
 }
 
@@ -91,8 +109,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onManualSync,
   onMigrateLocalToCloud,
   onAccountChanged,
+  onImportYouTubeTracks,
   onClose,
 }) => {
+  const isTauri = isTauriRuntime();
   const [sectionTab, setSectionTab] = useState<'cloud' | 'local'>('cloud');
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [authName, setAuthName] = useState('');
@@ -100,8 +120,19 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [authPassword, setAuthPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [migrating, setMigrating] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+
+  const [ytSession, setYtSession] = useState<YouTubeOAuthSession | null>(() =>
+    readYouTubeOAuthSession()
+  );
+  const [ytClientId, setYtClientId] = useState(() => getSavedGoogleClientId());
+  const [showYtClientSetup, setShowYtClientSetup] = useState(false);
+  const [ytConnecting, setYtConnecting] = useState(false);
+  const [ytPlaylists, setYtPlaylists] = useState<YouTubeUserPlaylist[]>([]);
+  const [ytLoadingPlaylists, setYtLoadingPlaylists] = useState(false);
+  const [ytImportingId, setYtImportingId] = useState<string | null>(null);
 
   const [editName, setEditName] = useState(activeAccount.name);
   const [editAvatar, setEditAvatar] = useState(activeAccount.avatar);
@@ -141,6 +172,100 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       cancelled = true;
     };
   }, [accounts, streakLogs]);
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setGoogleLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setErrorMsg(mapAuthErrorMessage(err));
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleNativeYouTubeWindow = async () => {
+    setErrorMsg(null);
+    const ok = await openNativeYouTubeLogin();
+    if (ok) {
+      setInfoMsg(
+        'Jendela login YouTube dibuka. Masuk dengan akun Google/YouTube kamu agar pemutar memakai sesi YouTube milikmu.'
+      );
+    } else {
+      setErrorMsg('Fitur jendela login YouTube native hanya tersedia di aplikasi Desktop/APK.');
+    }
+  };
+
+  const loadYouTubePlaylists = async (token: string) => {
+    setYtLoadingPlaylists(true);
+    try {
+      const lists = await fetchMyYouTubePlaylists(token);
+      setYtPlaylists(lists);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengambil daftar playlist YouTube.');
+    } finally {
+      setYtLoadingPlaylists(false);
+    }
+  };
+
+  useEffect(() => {
+    if (ytSession?.accessToken && ytPlaylists.length === 0) {
+      void loadYouTubePlaylists(ytSession.accessToken);
+    }
+  }, [ytSession?.accessToken]);
+
+  const handleConnectYouTubeApi = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const cleanId = ytClientId.trim();
+    if (!cleanId) {
+      setShowYtClientSetup(true);
+      return;
+    }
+    saveGoogleClientId(cleanId);
+    setYtConnecting(true);
+    try {
+      const sess = await connectYouTubeWithOAuth(cleanId);
+      setYtSession(sess);
+      setShowYtClientSetup(false);
+      setInfoMsg(
+        `Berhasil terhubung ke YouTube${sess.channel?.title ? ` (${sess.channel.title})` : ''}!`
+      );
+      await loadYouTubePlaylists(sess.accessToken);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghubungkan akun YouTube.');
+    } finally {
+      setYtConnecting(false);
+    }
+  };
+
+  const handleDisconnectYouTubeApi = () => {
+    saveYouTubeOAuthSession(null);
+    setYtSession(null);
+    setYtPlaylists([]);
+    setInfoMsg('Koneksi YouTube API dilepas.');
+  };
+
+  const handleImportSingleYouTubePlaylist = async (pl: YouTubeUserPlaylist) => {
+    if (!ytSession?.accessToken || !onImportYouTubeTracks) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setYtImportingId(pl.id);
+    try {
+      const tracks = await fetchYouTubePlaylistTracks(ytSession.accessToken, pl.id, 50);
+      if (tracks.length === 0) {
+        setErrorMsg(`Playlist "${pl.title}" kosong atau tidak dapat dibaca.`);
+        return;
+      }
+      const importedCount = await onImportYouTubeTracks(pl.title, tracks);
+      setInfoMsg(`Berhasil mengimpor ${importedCount} lagu dari "${pl.title}" ke Musik & Playlist!`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengimpor playlist YouTube.');
+    } finally {
+      setYtImportingId(null);
+    }
+  };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -499,10 +624,32 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
             {sectionTab === 'cloud' ? (
               isNeonConfigured ? (
-                <form
-                  onSubmit={handleAuthSubmit}
-                  className="space-y-3.5 rounded-2xl border border-white/[0.07] bg-[#1D1D22]/60 p-4"
-                >
+                <div className="space-y-3">
+                  {/* 1-Click Google / YouTube Social Login via Neon BetterAuth */}
+                  <button
+                    type="button"
+                    disabled={googleLoading || authLoading}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="oled-pill flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-2xl border border-white/[0.14] bg-white px-4 py-3 text-xs font-bold text-[#101014] shadow-sm transition hover:bg-white/90 disabled:opacity-50"
+                  >
+                    {googleLoading ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-[#FF0033]" />
+                    ) : (
+                      <Youtube className="h-4 w-4 text-[#FF0033]" />
+                    )}
+                    <span>Masuk dengan Akun Google / YouTube</span>
+                  </button>
+
+                  <div className="flex items-center gap-2.5 text-[10px] uppercase tracking-wider text-[#5A5A66]">
+                    <span className="h-px flex-1 bg-white/[0.08]" />
+                    <span>atau email</span>
+                    <span className="h-px flex-1 bg-white/[0.08]" />
+                  </div>
+
+                  <form
+                    onSubmit={handleAuthSubmit}
+                    className="space-y-3.5 rounded-2xl border border-white/[0.07] bg-[#1D1D22]/60 p-4"
+                  >
                   <div className="flex items-center justify-between gap-2">
                     <div className="inline-flex rounded-full border border-white/[0.06] bg-[#141417] p-0.5 text-xs">
                       <button
@@ -628,6 +775,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     saat login di HP.
                   </p>
                 </form>
+                </div>
               ) : (
                 <div className="rounded-2xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-4 text-xs text-[#F59E0B]">
                   Konfigurasi cloud (`VITE_NEON_AUTH_URL` / `VITE_NEON_DATA_API_URL`) belum diisi.
@@ -846,6 +994,137 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             )}
           </>
         )}
+
+        {/* YouTube Player Session & Playlist Importer Section */}
+        <div className="space-y-3 rounded-2xl border border-[#FF455E]/25 bg-[#1D1D22]/75 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Youtube className="h-4 w-4 text-[#FF455E]" />
+              <div>
+                <div className="text-xs font-semibold text-[#F8F8FA]">
+                  Integrasi Akun YouTube
+                </div>
+                <div className="text-[11px] text-[#9A9AA6]">
+                  {isTauri
+                    ? 'Login sesi YouTube Music (Premium/Bebas Iklan) & impor playlist pribadi'
+                    : 'Impor playlist pribadi & Lagu Disukai langsung dari YouTube'}
+                </div>
+              </div>
+            </div>
+            {ytSession?.channel && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#34D399]/35 bg-[#34D399]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#34D399]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
+                {ytSession.channel.title}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {isTauri && (
+              <button
+                type="button"
+                onClick={() => void handleNativeYouTubeWindow()}
+                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#FF455E]/40 bg-[#FF455E]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#FF455E]/25"
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-[#FF455E]" />
+                <span>Login Sesi YouTube Music</span>
+              </button>
+            )}
+
+            {ytSession ? (
+              <>
+                <button
+                  type="button"
+                  disabled={ytLoadingPlaylists}
+                  onClick={() => void loadYouTubePlaylists(ytSession.accessToken)}
+                  className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#141417] px-3 py-2 text-xs font-medium text-[#F8F8FA] hover:bg-[#2B2B31]"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${ytLoadingPlaylists ? 'animate-spin' : ''}`} />
+                  <span>Muat Playlist</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDisconnectYouTubeApi}
+                  className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#141417] px-3 py-2 text-xs font-medium text-[#9A9AA6] hover:text-[#FF455E]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Putuskan</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={ytConnecting}
+                onClick={() => void handleConnectYouTubeApi()}
+                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#2B2B31] px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:border-[#FF455E]/45 hover:bg-[#383842] disabled:opacity-50"
+              >
+                {ytConnecting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FF455E]" />
+                ) : (
+                  <Youtube className="h-3.5 w-3.5 text-[#FF455E]" />
+                )}
+                <span>Hubungkan Playlist YouTube</span>
+              </button>
+            )}
+          </div>
+
+          {showYtClientSetup && !ytSession && (
+            <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#141417] p-3 text-[11px] text-[#9A9AA6]">
+              <div>
+                Untuk membaca playlist pribadi via YouTube Data API v3, masukkan Google OAuth
+                Client ID (gratis dari Google Cloud Console):
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={ytClientId}
+                  onChange={(e) => setYtClientId(e.target.value)}
+                  placeholder="xxxx.apps.googleusercontent.com"
+                  className="w-full rounded-lg border border-white/[0.1] bg-[#0B0B0E] px-3 py-1.5 text-xs text-[#F8F8FA] placeholder-[#5A5A66] focus:border-[#22D3EE]/55 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!ytClientId.trim() || ytConnecting}
+                  onClick={() => void handleConnectYouTubeApi()}
+                  className="shrink-0 cursor-pointer rounded-lg bg-[#22D3EE] px-3 py-1.5 text-xs font-bold text-[#08080A] disabled:opacity-40"
+                >
+                  Hubungkan
+                </button>
+              </div>
+            </div>
+          )}
+
+          {ytSession && ytPlaylists.length > 0 && (
+            <div className="max-h-48 space-y-1.5 overflow-y-auto pt-1">
+              {ytPlaylists.map((pl) => (
+                <div
+                  key={pl.id}
+                  className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-[#141417] px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-[#F8F8FA]">{pl.title}</div>
+                    <div className="text-[10px] text-[#9A9AA6]">
+                      {pl.id === 'LL' ? 'Otomatis dari akun YouTube' : `${pl.itemCount} video`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={ytImportingId === pl.id}
+                    onClick={() => void handleImportSingleYouTubePlaylist(pl)}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/12 px-2.5 py-1 text-[11px] font-semibold text-[#22D3EE] hover:bg-[#22D3EE]/20 disabled:opacity-45"
+                  >
+                    {ytImportingId === pl.id ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Download className="h-3 w-3" />
+                    )}
+                    <span>Impor</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         {infoMsg && (
           <div className="rounded-2xl border border-[#34D399]/35 bg-[#34D399]/10 px-3.5 py-2.5 text-xs text-[#34D399]">

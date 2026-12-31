@@ -38,7 +38,10 @@ export interface CanonicalTrackHint {
   duration?: number;
 }
 
+import { fetchLyricsViaTauri, isTauriRuntime } from '../platform/tauriBridge';
+
 const LRCLIB_BASE = 'https://lrclib.net/api';
+const PROD_LYRICS_API_ORIGIN = 'https://cadence-two-blond.vercel.app';
 const ITUNES_SEARCH_BASE = 'https://itunes.apple.com/search';
 const LYRICS_OVH_BASE = 'https://api.lyrics.ovh/v1';
 
@@ -452,17 +455,37 @@ export async function fetchServerLyricsCandidates(params: {
   videoId?: string;
   duration?: number;
 }): Promise<LrcLibTrack[]> {
-  if (typeof window === 'undefined' || !window.location?.origin?.startsWith('http')) {
-    return [];
-  }
   const title = params.title?.trim() ?? '';
   const artist = params.artist?.trim() ?? '';
   const videoId =
     params.videoId && !params.videoId.startsWith('demo_') ? params.videoId.trim() : '';
   if (!title && !videoId) return [];
 
+  // Prefer native Rust multi-source lyrics fetcher when running inside Tauri Desktop/Android
+  if (isTauriRuntime()) {
+    const nativeHits = await fetchLyricsViaTauri({
+      title,
+      artist,
+      duration: params.duration,
+      videoId: videoId || undefined,
+    });
+    if (nativeHits && nativeHits.length > 0) {
+      return nativeHits;
+    }
+  }
+
+  const origin =
+    typeof window !== 'undefined' &&
+    window.location?.origin?.startsWith('http') &&
+    !window.location.origin.includes('tauri.localhost')
+      ? window.location.origin
+      : isTauriRuntime()
+        ? PROD_LYRICS_API_ORIGIN
+        : '';
+  if (!origin) return [];
+
   try {
-    const url = new URL('/api/lyrics', window.location.origin);
+    const url = new URL('/api/lyrics', origin);
     if (title) url.searchParams.set('title', title);
     if (artist) url.searchParams.set('artist', artist);
     if (videoId) url.searchParams.set('videoId', videoId);

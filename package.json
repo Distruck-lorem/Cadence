@@ -8,7 +8,11 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "prepare-data": "node scripts/prepare-datasets.mjs"
+    "prepare-data": "node scripts/prepare-datasets.mjs",
+    "tauri:dev": "npx --yes @tauri-apps/cli@^2 dev",
+    "tauri:build": "npx --yes @tauri-apps/cli@^2 build",
+    "tauri:android:init": "npx --yes @tauri-apps/cli@^2 android init",
+    "tauri:android:build": "npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64"
   },
   "dependencies": {
     "@neon/neon-js": "^0.10.3",

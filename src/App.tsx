@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Disc3, Flame, Home, Layers, Loader2, Music2, Settings, Sparkles } from 'lucide-react';
+import {
+  Disc3,
+  Flame,
+  Home,
+  Layers,
+  Loader2,
+  Maximize2,
+  Minus,
+  Music2,
+  Settings,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   ensureLocalCloudAccount,
   getAccountDataCounts,
@@ -25,6 +37,13 @@ import {
   parseYouTubeInput,
 } from './core/player/youtube';
 import { buildPlaylistOrder, stepPlaylistOrder } from './core/player/playlistQueue';
+import type { VideoAnchorRect } from './core/player/studioLayout';
+import {
+  closeNativeWindow,
+  isTauriRuntime,
+  minimizeNativeWindow,
+  toggleMaximizeNativeWindow,
+} from './core/platform/tauriBridge';
 import { getCardPhase, getDueCards, getNextDueTimestamp } from './core/srs/fsrsEngine';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from './core/srs/streakEngine';
 import { ensureTtsVoices, stopTts } from './core/tts/ttsService';
@@ -178,6 +197,8 @@ export function App() {
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [playlistTargetSong, setPlaylistTargetSong] = useState<Song | null>(null);
   const [flashcardPlayerExpanded, setFlashcardPlayerExpanded] = useState(false);
+  const [studioMediaMode, setStudioMediaMode] = useState<'song' | 'video'>('song');
+  const [studioAnchorRect, setStudioAnchorRect] = useState<VideoAnchorRect | null>(null);
   const wasPlayingRef = useRef(false);
   const [splashState, setSplashState] = useState<'visible' | 'exiting' | 'done'>('visible');
 
@@ -1236,8 +1257,10 @@ export function App() {
         </div>
       )}
 
-      {/* Top Sleek Obsidian Bar */}
+      {/* Top Sleek Obsidian Bar (hidden during immersive full-screen Song Studio) */}
+      {route !== 'studio' && (
       <header
+        data-tauri-drag-region={isTauriRuntime() ? true : undefined}
         className={`sticky top-0 z-40 border-b border-white/[0.06] bg-[#08080A]/85 backdrop-blur-md ${
           playHomeEntryIntro && route === 'home' ? 'animate-parallax-header' : ''
         }`}
@@ -1418,33 +1441,61 @@ export function App() {
             >
               <Settings className="h-4 w-4" />
             </button>
+
+            {isTauriRuntime() && (
+              <div className="ml-1 hidden items-center rounded-xl border border-white/[0.08] bg-[#141417] p-0.5 sm:inline-flex">
+                <button
+                  type="button"
+                  onClick={() => void minimizeNativeWindow()}
+                  aria-label="Minimize"
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#9A9AA6] hover:bg-[#2B2B31] hover:text-[#F8F8FA]"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleMaximizeNativeWindow()}
+                  aria-label="Maximize"
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#9A9AA6] hover:bg-[#2B2B31] hover:text-[#F8F8FA]"
+                >
+                  <Maximize2 className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void closeNativeWindow()}
+                  aria-label="Close"
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#9A9AA6] hover:bg-[#FF455E] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </header>
+      )}
 
       {/* Main Content + Persistent MiniPlayer Container */}
       <div
         className={
           route === 'flashcard'
             ? 'mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-hidden px-4 pt-3 sm:pt-4'
-            : 'mx-auto flex max-w-6xl flex-col px-4 pt-5 sm:pt-7'
+            : route === 'studio'
+              ? 'flex flex-col'
+              : 'mx-auto flex max-w-6xl flex-col px-4 pt-5 sm:pt-7'
         }
       >
-        {dictStatus && (
+        {dictStatus && route !== 'studio' && (
           <div className="mb-3 flex shrink-0 items-center gap-2 rounded-2xl border border-[#22D3EE]/25 bg-[#141417] px-3.5 py-2 text-xs text-[#22D3EE] sm:hidden">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
             <span>{dictStatus}</span>
           </div>
         )}
 
-        {/* Studio places MiniPlayer at top on mobile; Flashcard/background keep a stable non-contents wrapper so Android Chrome never blacks out the iframe */}
+        {/* Persistent non-contents MiniPlayer wrapper so Android Chrome never blacks out the iframe across routes or Song/Video toggles */}
         <div
           className={
-            showMiniPlayer
-              ? route === 'studio'
-                ? 'order-1 mb-4 lg:mb-0'
-                : 'order-3 h-0 overflow-visible lg:h-auto'
-              : 'hidden'
+            showMiniPlayer ? 'order-3 h-0 overflow-visible lg:h-auto' : 'hidden'
           }
         >
           <MiniPlayer
@@ -1455,6 +1506,8 @@ export function App() {
             isPlaying={player.isPlaying}
             isDemoVideo={Boolean(activeSong?.videoId.startsWith('demo_') && route === 'studio')}
             mode={route === 'flashcard' ? 'flashcard' : route === 'studio' ? 'studio' : 'background'}
+            studioMediaMode={studioMediaMode}
+            studioAnchorRect={studioAnchorRect}
             songTitle={activeSong?.title}
             expanded={flashcardPlayerExpanded}
             onMinimize={() => setFlashcardPlayerExpanded(false)}
@@ -1581,6 +1634,9 @@ export function App() {
               duration={player.duration}
               playbackRate={player.playbackRate}
               volume={player.volume}
+              mediaMode={studioMediaMode}
+              onChangeMediaMode={setStudioMediaMode}
+              onVideoAnchorChange={setStudioAnchorRect}
               onUpdateSettings={handleUpdateSettings}
               onSongUpdated={(updated) => {
                 setActiveSong(updated);
@@ -1670,7 +1726,8 @@ export function App() {
         </main>
       </div>
 
-      {/* Mobile Floating Dark Capsule Dock with Gliding Pill */}
+      {/* Mobile Floating Dark Capsule Dock with Gliding Pill (hidden during immersive full-screen Studio) */}
+      {route !== 'studio' && (
       <nav
         className={`fixed bottom-3 left-3 right-3 z-40 rounded-full border border-white/10 bg-[#141417]/95 p-1.5 backdrop-blur-md sm:hidden ${
           playHomeEntryIntro && route === 'home' ? 'animate-parallax-lower' : ''
@@ -1741,6 +1798,7 @@ export function App() {
           </button>
         </div>
       </nav>
+      )}
 
       {playlistTargetSong && (
         <SaveToPlaylistModal
@@ -1773,6 +1831,49 @@ export function App() {
           onManualSync={() => runCloudSync()}
           onMigrateLocalToCloud={handleMigrateLocalToCloud}
           onAccountChanged={handleAccountChanged}
+          onImportYouTubeTracks={async (playlistTitle, tracks) => {
+            const currentSongs = await listRecentSongs(500);
+            const songIds: string[] = [];
+            const now = Date.now();
+            for (const tr of tracks) {
+              const existing =
+                (await getSongByVideoId(tr.videoId)) ??
+                findMatchingExistingSong(currentSongs, {
+                  videoId: tr.videoId,
+                  title: tr.title,
+                  artist: tr.artist,
+                });
+              if (existing) {
+                if (!songIds.includes(existing.id)) songIds.push(existing.id);
+                continue;
+              }
+              const song: Song = {
+                id: `song_${tr.videoId}`,
+                videoId: tr.videoId,
+                title: tr.title,
+                artist: tr.artist,
+                thumbnailUrl: tr.thumbnailUrl,
+                language: detectLyricLanguage('', tr.title),
+                syncLevel: 'unsynced',
+                rawLyrics: '',
+                lines: [],
+                createdAt: now,
+                lastOpenedAt: now,
+              };
+              await saveSong(song);
+              currentSongs.push(song);
+              songIds.push(song.id);
+            }
+            if (songIds.length > 0) {
+              const created = await createPlaylist(playlistTitle);
+              const updatedPl: Playlist = { ...created, songIds, updatedAt: Date.now() };
+              await savePlaylist(updatedPl);
+              setImportedPlaylistFocusId(updatedPl.id);
+              await reloadAllData();
+              scheduleCloudSync();
+            }
+            return songIds.length;
+          }}
           onClose={() => setShowAccountModal(false)}
         />
       )}
