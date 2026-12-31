@@ -48,16 +48,16 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
 
   const isFlashcard = mode === 'flashcard';
   const isBackground = mode === 'background';
-  const showCompactOverlay = isPlaying || expanded || Boolean(errorMsg);
+  // During Flashcard Review on mobile, keep clip audio running silently in the background
+  // so the video box never pops up over the Hanzi or lyric context (only surface on error or explicit expand).
+  const showCompactOverlay = expanded || Boolean(errorMsg);
   const ytWatchUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
   // Never use display:none or scale transforms on the >= 200x200px YouTube IFrame so Android/Chrome keeps its GPU surface alive
   const wrapperClass = isFlashcard
-    ? `fixed top-[122px] right-3 z-30 w-[216px] shrink-0 transition-opacity duration-200 sm:top-auto sm:bottom-4 sm:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto ${
-        showCompactOverlay
-          ? 'opacity-100 pointer-events-auto'
-          : 'opacity-0 pointer-events-none'
-      }`
+    ? showCompactOverlay
+      ? 'fixed bottom-[82px] right-3 z-30 w-[216px] shrink-0 transition-opacity duration-200 sm:bottom-4 sm:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
+      : 'fixed bottom-0 right-0 -z-10 w-[216px] shrink-0 opacity-[0.01] pointer-events-none transition-opacity duration-200 lg:z-30 lg:bottom-4 lg:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
     : isBackground
       ? 'fixed bottom-0 right-0 -z-10 w-[216px] opacity-[0.01] pointer-events-none transition-opacity duration-300 lg:z-30 lg:bottom-4 lg:right-4 lg:w-[230px] lg:opacity-100 lg:pointer-events-auto'
       : 'mx-auto w-[216px] shrink-0 lg:fixed lg:bottom-4 lg:right-4 lg:z-30 lg:mx-0 lg:w-[230px]';

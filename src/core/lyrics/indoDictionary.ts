@@ -88,6 +88,8 @@ export const CURATED_INDO_WORDS: Record<'zh' | 'ja', Record<string, string[]>> =
     所以: ['jadi / oleh karena itu'],
     但是: ['tetapi / namun'],
     可是: ['tapi / namun'],
+    却: ['namun / tetapi', 'malah / justru'],
+    卻: ['namun / tetapi', 'malah / justru'],
     不过: ['namun / hanya saja'],
     不過: ['namun / hanya saja'],
     如果: ['jika / kalau'],

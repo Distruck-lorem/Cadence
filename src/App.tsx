@@ -1649,7 +1649,7 @@ export function App() {
                 void handleUpdateSettings({ volume: v });
               }}
               onPlayClip={(s, e, vid) => {
-                setFlashcardPlayerExpanded(true);
+                setFlashcardPlayerExpanded(false);
                 player.playClip(s, e, false, vid);
               }}
               onPauseVideo={() => {
