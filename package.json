@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "prepare-data": "node scripts/prepare-datasets.mjs",
+    "tauri": "npx --yes @tauri-apps/cli@^2",
     "tauri:dev": "npx --yes @tauri-apps/cli@^2 dev",
     "tauri:build": "npx --yes @tauri-apps/cli@^2 build",
     "tauri:android:init": "npx --yes @tauri-apps/cli@^2 android init",
