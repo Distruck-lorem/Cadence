@@ -502,7 +502,7 @@ export function App() {
     }
 
     const meta = await fetchYouTubeMetadata(videoId);
-    const { cleaned, bestMatch } = await findBestLyrics(meta.title, meta.author);
+    const { cleaned, bestMatch } = await findBestLyrics(meta.title, meta.author, undefined, videoId);
     const rawLyrics = bestMatch?.syncedLyrics || bestMatch?.plainLyrics || '';
     const songLang = detectLyricLanguage(
       rawLyrics,
@@ -576,7 +576,7 @@ export function App() {
             orderedSongIds[idx] = existing.id;
           } else {
             const meta = await fetchYouTubeMetadata(videoId);
-            const { cleaned, bestMatch } = await findBestLyrics(meta.title, meta.author);
+            const { cleaned, bestMatch } = await findBestLyrics(meta.title, meta.author, undefined, videoId);
             const rawLyrics = bestMatch?.syncedLyrics || bestMatch?.plainLyrics || '';
             const songLang = detectLyricLanguage(
               rawLyrics,
@@ -838,7 +838,7 @@ export function App() {
 
     const currentDur = activeSong.sourceDuration;
     const currentDiff = currentDur ? Math.abs(player.duration - currentDur) : 999;
-    if (activeSong.syncLevel !== 'unsynced' && currentDur !== undefined && currentDiff <= 3.5) {
+    if (activeSong.syncLevel === 'enhanced' && currentDur !== undefined && currentDiff <= 3.5) {
       durationCheckedSongsRef.current.add(activeSong.id);
       return;
     }
@@ -848,12 +848,18 @@ export function App() {
     const ytDur = player.duration;
     let cancelled = false;
 
-    void findBestLyrics(activeSong.title, activeSong.artist, ytDur).then(async ({ bestMatch }) => {
-      if (cancelled || !bestMatch?.syncedLyrics) return;
-      const matchDiff = bestMatch.duration ? Math.abs(bestMatch.duration - ytDur) : 999;
-      const shouldUpgrade =
-        activeSong.syncLevel === 'unsynced' ||
-        (matchDiff <= 4 && (currentDur === undefined || matchDiff + 1.5 < currentDiff));
+    void findBestLyrics(activeSong.title, activeSong.artist, ytDur, activeSong.videoId).then(
+      async ({ bestMatch }) => {
+        if (cancelled || !bestMatch?.syncedLyrics) return;
+        const matchDiff = bestMatch.duration ? Math.abs(bestMatch.duration - ytDur) : 999;
+        const isUpgradingToWordSync =
+          activeSong.syncLevel !== 'enhanced' &&
+          Boolean(bestMatch.wordSynced) &&
+          (bestMatch.duration === undefined || matchDiff <= 4);
+        const shouldUpgrade =
+          activeSong.syncLevel === 'unsynced' ||
+          isUpgradingToWordSync ||
+          (matchDiff <= 4 && (currentDur === undefined || matchDiff + 1.5 < currentDiff));
 
       if (!shouldUpgrade) {
         if (currentDur === undefined) {
@@ -905,7 +911,8 @@ export function App() {
       setActiveSong((curr) => (curr?.id === targetSongId ? refined : curr));
       await reloadAllData();
       void ensureSongTranslated(refined);
-    });
+      }
+    );
 
     return () => {
       cancelled = true;

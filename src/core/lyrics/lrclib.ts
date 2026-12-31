@@ -1,4 +1,19 @@
-export type LyricsSource = 'lrclib' | 'lrclib-itunes' | 'lyrics.ovh';
+import {
+  isSpeedEditTitle,
+  retimeLrcTimestamps,
+  stripSpeedEditSuffix,
+} from './lyricsFormats';
+
+export type LyricsSource =
+  | 'lrclib'
+  | 'lrclib-itunes'
+  | 'lrclib-retimed'
+  | 'lyrics.ovh'
+  | 'unison'
+  | 'netease-word'
+  | 'netease'
+  | 'ytm'
+  | 'kugou';
 
 export interface LrcLibTrack {
   id: number;
@@ -9,6 +24,7 @@ export interface LrcLibTrack {
   syncedLyrics?: string | null;
   plainLyrics?: string | null;
   source?: LyricsSource;
+  wordSynced?: boolean;
 }
 
 export interface CanonicalTrackHint {
@@ -143,6 +159,11 @@ export function scoreLrcLibCandidate(
 
   if (track.syncedLyrics && track.syncedLyrics.trim()) {
     score += 1000;
+    const isWord =
+      Boolean(track.wordSynced) || /<\s*(?:\d{1,2}:)?\d{1,3}:\d{2}/.test(track.syncedLyrics);
+    if (isWord) score += 320;
+    if (track.source === 'ytm') score += 180;
+    if (track.source === 'unison') score += 140;
   } else if (track.plainLyrics && track.plainLyrics.trim()) {
     score += 100;
   }
@@ -396,6 +417,45 @@ export async function searchLyricsOvH(
   };
 }
 
+export async function fetchServerLyricsCandidates(params: {
+  title?: string;
+  artist?: string;
+  videoId?: string;
+  duration?: number;
+}): Promise<LrcLibTrack[]> {
+  if (typeof window === 'undefined' || !window.location?.origin?.startsWith('http')) {
+    return [];
+  }
+  const title = params.title?.trim() ?? '';
+  const artist = params.artist?.trim() ?? '';
+  const videoId =
+    params.videoId && !params.videoId.startsWith('demo_') ? params.videoId.trim() : '';
+  if (!title && !videoId) return [];
+
+  try {
+    const url = new URL('/api/lyrics', window.location.origin);
+    if (title) url.searchParams.set('title', title);
+    if (artist) url.searchParams.set('artist', artist);
+    if (videoId) url.searchParams.set('videoId', videoId);
+    if (params.duration && params.duration > 0) {
+      url.searchParams.set('duration', String(Math.round(params.duration)));
+    }
+
+    const res = await fetch(url.toString(), {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!res.ok) return [];
+    const ct = res.headers.get('content-type') ?? '';
+    if (!ct.includes('application/json')) return [];
+
+    const data = (await res.json()) as { candidates?: LrcLibTrack[] };
+    return Array.isArray(data?.candidates) ? data.candidates : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function searchLyricsLrcLib(params: {
   query?: string;
   trackName?: string;
@@ -433,6 +493,7 @@ export async function searchLyricsMultiSource(params: {
   trackName?: string;
   artistName?: string;
   query?: string;
+  videoId?: string;
   targetDuration?: number;
 }): Promise<LrcLibTrack[]> {
   const collected = new Map<number, LrcLibTrack>();
@@ -444,8 +505,17 @@ export async function searchLyricsMultiSource(params: {
     }
   };
 
-  const primary = await searchLyricsLrcLib(params).catch(() => []);
+  const [primary, serverHits] = await Promise.all([
+    searchLyricsLrcLib(params).catch(() => []),
+    fetchServerLyricsCandidates({
+      title: params.trackName || params.query,
+      artist: params.artistName,
+      videoId: params.videoId,
+      duration: params.targetDuration,
+    }),
+  ]);
   addTracks(primary, 'lrclib');
+  addTracks(serverHits);
 
   const combinedQuery =
     params.query || [params.artistName, params.trackName].filter(Boolean).join(' ').trim();
@@ -461,7 +531,7 @@ export async function searchLyricsMultiSource(params: {
 
     for (const hint of canonicalHints.slice(0, 2)) {
       const cleanTitle = stripFeat(hint.trackName);
-      const [exact, searched] = await Promise.all([
+      const [exact, searched, serverCanonical] = await Promise.all([
         getExactLyricsLrcLib({
           trackName: cleanTitle || hint.trackName,
           artistName: hint.artistName,
@@ -472,9 +542,15 @@ export async function searchLyricsMultiSource(params: {
           artistName: hint.artistName,
           targetDuration: params.targetDuration ?? hint.duration,
         }).catch(() => []),
+        fetchServerLyricsCandidates({
+          title: cleanTitle || hint.trackName,
+          artist: hint.artistName,
+          duration: params.targetDuration ?? hint.duration,
+        }),
       ]);
       if (exact) addTracks([exact], 'lrclib-itunes');
       addTracks(searched, 'lrclib-itunes');
+      addTracks(serverCanonical);
     }
   }
 
@@ -496,7 +572,8 @@ export async function searchLyricsMultiSource(params: {
 export async function findBestLyrics(
   rawTitle: string,
   rawAuthor: string,
-  targetDuration?: number
+  targetDuration?: number,
+  videoId?: string
 ): Promise<{
   cleaned: { title: string; artist: string; query: string };
   bestMatch: LrcLibTrack | null;
@@ -504,7 +581,11 @@ export async function findBestLyrics(
 }> {
   const cleaned = cleanYouTubeTitleForLyrics(rawTitle, rawAuthor);
   const titleNoFeat = stripFeat(cleaned.title);
-  const titleVariants = extractScriptVariants(titleNoFeat || cleaned.title);
+  const speedEdit = isSpeedEditTitle(rawTitle) || isSpeedEditTitle(cleaned.title);
+  const baseTitleForLookup = speedEdit
+    ? stripSpeedEditSuffix(titleNoFeat || cleaned.title) || titleNoFeat || cleaned.title
+    : titleNoFeat || cleaned.title;
+  const titleVariants = extractScriptVariants(baseTitleForLookup);
   const artistVariants = extractScriptVariants(cleaned.artist);
 
   const collected = new Map<number, LrcLibTrack>();
@@ -520,23 +601,46 @@ export async function findBestLyrics(
     const synced = Array.from(collected.values()).filter((c) => Boolean(c.syncedLyrics));
     if (synced.length === 0) return false;
     if (!targetDuration) return true;
-    return synced.some((c) => c.duration && Math.abs(c.duration - targetDuration) <= 4);
+    return synced.some(
+      (c) =>
+        c.source === 'ytm' ||
+        (c.duration && Math.abs(c.duration - targetDuration) <= 4)
+    );
   };
 
-  // Stage 1A: Strict track + artist match in LRCLIB
-  if (cleaned.title && artistVariants.length > 0) {
-    await Promise.all(
-      artistVariants.slice(0, 2).map((av) =>
+  const hasWordSyncedOk = () => {
+    const wordSynced = Array.from(collected.values()).filter(
+      (c) => Boolean(c.syncedLyrics && c.wordSynced)
+    );
+    if (wordSynced.length === 0) return false;
+    if (!targetDuration) return true;
+    return wordSynced.some((c) => c.duration && Math.abs(c.duration - targetDuration) <= 4);
+  };
+
+  // Stage 1A: Parallel LRCLIB + Server Multi-Provider (Unison + NetEase YRC/LRC + YTM Timed + KuGou)
+  const stage1Promises: Array<Promise<void>> = [
+    fetchServerLyricsCandidates({
+      title: baseTitleForLookup,
+      artist: artistVariants[0] ?? cleaned.artist,
+      videoId,
+      duration: targetDuration,
+    }).then((list) => addTracks(list)),
+  ];
+
+  if (baseTitleForLookup && artistVariants.length > 0) {
+    for (const av of artistVariants.slice(0, 2)) {
+      stage1Promises.push(
         searchLyricsLrcLib({
-          trackName: titleNoFeat || cleaned.title,
+          trackName: baseTitleForLookup,
           artistName: av,
           targetDuration,
         })
           .then((list) => addTracks(list, 'lrclib'))
           .catch(() => undefined)
-      )
-    );
+      );
+    }
   }
+  await Promise.all(stage1Promises);
 
   // Stage 1B: Broad combined query if no synced match (or duration differs)
   if (!hasSyncedDurationOk() && cleaned.query) {
@@ -568,10 +672,13 @@ export async function findBestLyrics(
 
   // Stage 2: Normalize via iTunes Search (maps romanized/noisy YT titles -> official CJK/catalog title & exact duration)
   let itunesHints: CanonicalTrackHint[] = [];
-  if (!hasSyncedDurationOk()) {
-    const hintQuery = stripFeat(cleaned.query) || rawTitle;
+  if (!hasSyncedDurationOk() && !hasWordSyncedOk()) {
+    const hintQuery =
+      [artistVariants[0], baseTitleForLookup].filter(Boolean).join(' ').trim() ||
+      stripFeat(cleaned.query) ||
+      rawTitle;
     itunesHints = await fetchItunesCanonicalHints(hintQuery, {
-      expectedTitle: cleaned.title,
+      expectedTitle: baseTitleForLookup,
       expectedArtist: cleaned.artist,
       targetDuration,
     }).catch(() => []);
@@ -581,7 +688,7 @@ export async function findBestLyrics(
       const hintArtistClean = stripFeat(hint.artistName) || hint.artistName;
       const effectiveDur = targetDuration ?? hint.duration;
 
-      const [exact, lrclibSearch] = await Promise.all([
+      const [exact, lrclibSearch, serverCanonical] = await Promise.all([
         getExactLyricsLrcLib({
           trackName: hintTitleClean,
           artistName: hintArtistClean,
@@ -592,14 +699,20 @@ export async function findBestLyrics(
           artistName: hintArtistClean,
           targetDuration: effectiveDur,
         }).catch(() => []),
+        fetchServerLyricsCandidates({
+          title: hintTitleClean,
+          artist: hintArtistClean,
+          duration: effectiveDur,
+        }),
       ]);
 
       if (exact) addTracks([exact], 'lrclib-itunes');
       addTracks(lrclibSearch, 'lrclib-itunes');
+      addTracks(serverCanonical);
       if (hasSyncedDurationOk()) break;
 
       // Also try short title-first query in case LRCLIB indexed an alternate artist spelling
-      if (hintTitleClean !== titleNoFeat) {
+      if (hintTitleClean !== baseTitleForLookup) {
         const titleRetry = await searchLyricsLrcLib({
           query: `${hintArtistClean} ${hintTitleClean}`,
           targetDuration: effectiveDur,
@@ -610,14 +723,42 @@ export async function findBestLyrics(
     }
   }
 
+  // Stage 2B: Speed-edit auto-retime (Aeri's OriginalRetimed) when song is sped-up / slowed / nightcore
+  if (speedEdit && targetDuration && targetDuration > 15 && !hasSyncedDurationOk()) {
+    const originalSynced = Array.from(collected.values()).find(
+      (c) => Boolean(c.syncedLyrics && c.duration && c.duration > 15)
+    );
+    if (originalSynced?.syncedLyrics && originalSynced.duration) {
+      const retimedLrc = retimeLrcTimestamps(
+        originalSynced.syncedLyrics,
+        originalSynced.duration,
+        targetDuration
+      );
+      if (retimedLrc) {
+        addTracks([
+          {
+            ...originalSynced,
+            id: stableNegativeId(`retimed::${originalSynced.id}::${Math.round(targetDuration)}`),
+            duration: Math.round(targetDuration),
+            syncedLyrics: retimedLrc,
+            source: 'lrclib-retimed',
+            albumName: originalSynced.albumName
+              ? `${originalSynced.albumName} · Auto-Retimed`
+              : 'Auto-Retimed',
+          },
+        ]);
+      }
+    }
+  }
+
   // Stage 3: Fallback to Lyrics.ovh plain lyrics ONLY if Stages 1 & 2 yielded zero usable lyrics
   const hasAnyLyrics = Array.from(collected.values()).some(
     (c) => Boolean(c.syncedLyrics?.trim() || c.plainLyrics?.trim())
   );
   if (!hasAnyLyrics) {
     const pairs: Array<{ artist: string; title: string }> = [];
-    if (artistVariants[0] && (titleNoFeat || cleaned.title)) {
-      pairs.push({ artist: artistVariants[0], title: titleNoFeat || cleaned.title });
+    if (artistVariants[0] && baseTitleForLookup) {
+      pairs.push({ artist: artistVariants[0], title: baseTitleForLookup });
     }
     for (const h of itunesHints) {
       pairs.push({ artist: h.artistName, title: h.trackName });
@@ -633,7 +774,7 @@ export async function findBestLyrics(
 
   const ranked = rankLrcLibCandidates(Array.from(collected.values()), {
     targetDuration: targetDuration ?? itunesHints[0]?.duration,
-    expectedTitle: cleaned.title || itunesHints[0]?.trackName,
+    expectedTitle: baseTitleForLookup || itunesHints[0]?.trackName,
     expectedArtist: cleaned.artist || itunesHints[0]?.artistName,
     rawYouTubeTitle: rawTitle,
   });

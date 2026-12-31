@@ -1,4 +1,9 @@
 import type { LyricLine, LyricToken, SyncLevel } from '../types';
+import {
+  cleanNeteaseLrc,
+  convertNeteaseYrcToEnhancedLrc,
+  convertTtmlToEnhancedLrc,
+} from './lyricsFormats';
 
 const LINE_TAG_RE = /^((?:\[\s*(?:\d{1,2}:)?\d{1,3}:\d{2}(?:[.,:]\d{1,3})?\s*\]\s*)+)(.*)$/;
 const TIME_TAG_RE = /\[\s*(?:(\d{1,2}):)?(\d{1,3}):(\d{2})(?:[.,:](\d{1,3}))?\s*\]/g;
@@ -172,7 +177,22 @@ export function parseLyrics(
   rawLyrics: string,
   tokenize: TokenizerFn = defaultSimpleTokenizer
 ): ParsedLyricsResult {
-  const cleanedRaw = rawLyrics.replace(/^\uFEFF/, '');
+  let cleanedRaw = rawLyrics.replace(/^\uFEFF/, '');
+
+  // Auto-convert pasted TTML (Apple Music / Unison) or NetEase YRC word-synced lyrics into Enhanced LRC
+  if (/<p\b[^>]*\bbegin\s*=/i.test(cleanedRaw) && /<\/p>/i.test(cleanedRaw)) {
+    const convertedTtml = convertTtmlToEnhancedLrc(cleanedRaw);
+    if (convertedTtml?.lrc) cleanedRaw = convertedTtml.lrc;
+  } else if (/^\[\d+,\d+\]\(\d+,\d+,-?\d+\)/m.test(cleanedRaw)) {
+    const convertedYrc = convertNeteaseYrcToEnhancedLrc(cleanedRaw);
+    if (convertedYrc) cleanedRaw = convertedYrc;
+  } else if (/^\{"t":\d+,"c":\[/m.test(cleanedRaw)) {
+    const cleanedNe = cleanNeteaseLrc(cleanedRaw);
+    if (cleanedNe.synced || cleanedNe.plain) {
+      cleanedRaw = cleanedNe.synced ?? cleanedNe.plain ?? cleanedRaw;
+    }
+  }
+
   const rawLines = cleanedRaw.split(/\r?\n/);
   const timedRows: Array<{
     startTime: number;

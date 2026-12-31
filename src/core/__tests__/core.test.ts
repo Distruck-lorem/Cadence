@@ -23,6 +23,14 @@ import {
   getLyricPlaybackState,
   parseLyrics,
 } from '../lyrics/lrcParser';
+import {
+  cleanNeteaseLrc,
+  convertNeteaseYrcToEnhancedLrc,
+  convertTtmlToEnhancedLrc,
+  convertYtmTimedLyricsToLrc,
+  isSpeedEditTitle,
+  retimeLrcTimestamps,
+} from '../lyrics/lyricsFormats';
 import { isStaleFallbackTranslation, translateLyricLines } from '../lyrics/translator';
 import { extractYouTubeVideoId, parseYouTubeInput } from '../player/youtube';
 import {
@@ -811,5 +819,85 @@ describe('M12: Web Push Reminder Payloads & Timezone Clock', () => {
     expect(buildEveningStreakPayload(10)).toBeNull();
     expect(buildEveningStreakPayload(6)?.body).toContain('Sisa 4 kata');
     expect(buildEveningStreakPayload(0)?.body).toContain('10 kata Easy');
+  });
+});
+
+describe('M13: Multi-Source Lyrics Formats (YRC, TTML, YTM, Speed-Edit Retime)', () => {
+  it('converts NetEase YRC to Enhanced LRC with word timings, strips credits, and marks breaks', () => {
+    const rawYrc = [
+      '{"t":0,"c":[{"tx":"作词: "},{"tx":"郑润泽"}]}',
+      '[1000,1500](1000,500,0)作词：(1500,1000,0)郑润泽',
+      '[10000,3200](10000,1000,0)距离(11000,1200,0)太远(12200,1000,0)了',
+      '[22000,2500](22000,1200,0)我想(23200,1300,0)你',
+    ].join('\n');
+
+    const enhanced = convertNeteaseYrcToEnhancedLrc(rawYrc);
+    expect(enhanced).not.toBeNull();
+    expect(enhanced).not.toContain('作词');
+    expect(enhanced).toContain('[00:10.00]<00:10.00>距离<00:11.00>太远<00:12.20>了<00:13.20>');
+    // >= 5s gap between 13.2s and 22.0s inserts a blank instrumental break tag
+    expect(enhanced).toContain('\n[00:13.20]\n[00:22.00]');
+
+    // parseLyrics auto-converts raw YRC directly into enhanced syncLevel
+    const parsed = parseLyrics(rawYrc);
+    expect(parsed.syncLevel).toBe('enhanced');
+    expect(parsed.lines).toHaveLength(2);
+    expect(parsed.lines[0].rawText).toBe('距离太远了');
+    expect(parsed.lines[0].tokens[0].startTime).toBeCloseTo(10, 2);
+    expect(parsed.lines[0].endTime).toBeCloseTo(13.2, 2);
+  });
+
+  it('converts TTML word-timed XML to Enhanced LRC and drops x-translation helper spans', () => {
+    const ttml = `
+      <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+        <body>
+          <div>
+            <p begin="00:12.500" end="00:15.000">
+              <span begin="00:12.500" end="00:13.500">夜に</span><span begin="00:13.500" end="00:15.000">駆ける</span>
+              <span ttm:role="x-translation">Racing into the night</span>
+            </p>
+            <p begin="00:24.000" end="00:26.500">
+              <span begin="00:24.000" end="00:25.200">星が</span><span begin="00:25.200" end="00:26.500">降る</span>
+            </p>
+          </div>
+        </body>
+      </tt>
+    `;
+
+    const converted = convertTtmlToEnhancedLrc(ttml);
+    expect(converted?.wordSynced).toBe(true);
+    expect(converted?.lrc).toContain('[00:12.50]<00:12.50>夜に<00:13.50>駆ける<00:15.00>');
+    expect(converted?.lrc).not.toContain('Racing into the night');
+    expect(converted?.lrc).toContain('\n[00:15.00]\n[00:24.00]');
+
+    const parsed = parseLyrics(ttml);
+    expect(parsed.syncLevel).toBe('enhanced');
+    expect(parsed.lines.map((l) => l.rawText)).toEqual(['夜に駆ける', '星が降る']);
+  });
+
+  it('converts YTM timedLyricsData with ♪ markers and cleans NetEase standard LRC', () => {
+    const ytmLrc = convertYtmTimedLyricsToLrc([
+      { lyricLine: '♪', cueRange: { startTimeMilliseconds: '0', endTimeMilliseconds: '9000' } },
+      { lyricLine: '第一句歌词', cueRange: { startTimeMilliseconds: '10000', endTimeMilliseconds: '14000' } },
+      { lyricLine: '♪', cueRange: { startTimeMilliseconds: '14500', endTimeMilliseconds: '25000' } },
+      { lyricLine: '第二句歌词', cueRange: { startTimeMilliseconds: '25500', endTimeMilliseconds: '30000' } },
+    ]);
+    expect(ytmLrc).toBe('[00:10.00]第一句歌词\n[00:14.50]\n[00:25.50]第二句歌词');
+
+    const cleaned = cleanNeteaseLrc(
+      '{"t":0,"c":[{"tx":"作词: 某人"}]}\n[00:00.00]距离 - 郑润泽\n[00:01.00]作词：郑润泽\n[00:15.00]故事开始\n[00:20.00]故事结束'
+    );
+    expect(cleaned.synced).toBe('[00:15.00]故事开始\n[00:20.00]故事结束');
+  });
+
+  it('detects speed-edit titles and proportionally retimes both line and word LRC tags', () => {
+    expect(isSpeedEditTitle('晴天 (Sped Up) - Jay Chou')).toBe(true);
+    expect(isSpeedEditTitle('夜に駆ける [Slowed + Reverb]')).toBe(true);
+    expect(isSpeedEditTitle('晴天 - Jay Chou')).toBe(false);
+
+    // Original 200s -> Sped-up 160s (ratio 0.8x)
+    const orig = '[00:10.00]<00:10.00>从前<00:12.50>故事<00:15.00>';
+    const retimed = retimeLrcTimestamps(orig, 200, 160);
+    expect(retimed).toBe('[00:08.00]<00:08.00>从前<00:10.00>故事<00:12.00>');
   });
 });

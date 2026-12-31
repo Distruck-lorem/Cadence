@@ -1478,6 +1478,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
           initialTitle={song.title}
           initialArtist={song.artist}
           initialRawLyrics={song.rawLyrics}
+          videoId={song.videoId}
           videoDuration={duration}
           onClose={() => setShowLyricsModal(false)}
           onApplyLyrics={(raw, meta) => void handleApplyLyrics(raw, meta)}
