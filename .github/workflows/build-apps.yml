@@ -71,7 +71,9 @@ jobs:
       - name: Build Android APK (arm64)
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
           NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+          GRADLE_OPTS: -Xmx3g -Dorg.gradle.jvmargs=-Xmx3g
           VITE_NEON_AUTH_URL: ${{ vars.VITE_NEON_AUTH_URL }}
           VITE_NEON_DATA_API_URL: ${{ vars.VITE_NEON_DATA_API_URL }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
@@ -84,8 +86,8 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android24-clang"
           set -o pipefail
           if ! npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64 --ci 2>&1 | tee android-build.log; then
-            ERR_TAIL=$(tail -n 30 android-build.log | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-900)
-            echo "::error::Android build failed: $ERR_TAIL"
+            ERR_LINES=$(grep -v '^w: ' android-build.log | tail -n 35 | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-1400)
+            echo "::error::Android build failed: $ERR_LINES"
             exit 1
           fi
 
