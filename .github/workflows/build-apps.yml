@@ -36,11 +36,11 @@ jobs:
         with:
           packages: 'ndk;27.2.12479018'
 
-      - name: Accept Android SDK licenses & install latest platform
+      - name: Accept Android SDK licenses & install platforms
         run: |
           SDK_MGR="$(command -v sdkmanager || echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
           yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
-          "$SDK_MGR" "platforms;android-37" "build-tools;37.0.0" || "$SDK_MGR" "platforms;android-36" "build-tools;36.0.0" || true
+          "$SDK_MGR" "platforms;android-37.0" "build-tools;37.0.0" || "$SDK_MGR" "platforms;android-37" "build-tools;36.0.0" || "$SDK_MGR" "platforms;android-36" "build-tools;36.0.0" || true
 
       - name: Setup Rust + Android target
         uses: dtolnay/rust-toolchain@stable
@@ -75,7 +75,19 @@ jobs:
           VITE_NEON_AUTH_URL: ${{ vars.VITE_NEON_AUTH_URL }}
           VITE_NEON_DATA_API_URL: ${{ vars.VITE_NEON_DATA_API_URL }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
-        run: npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64 --ci
+        run: |
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export PATH="$TOOLCHAIN:$PATH"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android24-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android24-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android24-clang"
+          set -o pipefail
+          if ! npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64 --ci 2>&1 | tee android-build.log; then
+            ERR_TAIL=$(tail -n 30 android-build.log | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-900)
+            echo "::error::Android build failed: $ERR_TAIL"
+            exit 1
+          fi
 
       - name: Collect APK artifact
         run: |
