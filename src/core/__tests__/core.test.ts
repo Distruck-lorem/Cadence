@@ -34,6 +34,13 @@ import {
 import { isStaleFallbackTranslation, translateLyricLines } from '../lyrics/translator';
 import { extractYouTubeVideoId, parseYouTubeInput } from '../player/youtube';
 import {
+  createPlaybackClockTracker,
+  resolveTogglePlayAction,
+  resolveYouTubePlayingState,
+  updatePlaybackClockTracker,
+  YT_PLAYER_STATE,
+} from '../player/playbackState';
+import {
   buildEveningStreakPayload,
   buildMorningReviewPayload,
   getLocalClockInTimezone,
@@ -899,5 +906,109 @@ describe('M13: Multi-Source Lyrics Formats (YRC, TTML, YTM, Speed-Edit Retime)',
     const orig = '[00:10.00]<00:10.00>从前<00:12.50>故事<00:15.00>';
     const retimed = retimeLrcTimestamps(orig, 200, 160);
     expect(retimed).toBe('[00:08.00]<00:08.00>从前<00:10.00>故事<00:12.00>');
+  });
+});
+
+describe('M14: Multi-Signal YouTube Play/Pause Detection', () => {
+  it('immediately recovers playing state from polled getPlayerState(1) even when onStateChange was missed', () => {
+    const tracker = createPlaybackClockTracker(4.0, 1000);
+    const res = resolveYouTubePlayingState({
+      rawState: YT_PLAYER_STATE.PLAYING,
+      prevPlaying: false,
+      nowMs: 1033,
+      tracker,
+      pendingIntent: null,
+    });
+    expect(res.isPlaying).toBe(true);
+    expect(res.nextIntent).toBeNull();
+
+    // Tapping toggle while YouTube is actually PLAYING must send pause even if React state lagged
+    expect(
+      resolveTogglePlayAction({
+        rawState: YT_PLAYER_STATE.PLAYING,
+        prevPlaying: false,
+        nowMs: 1033,
+        tracker,
+      })
+    ).toBe('pause');
+  });
+
+  it('detects active playback from consecutive forward clock ticks and ignores manual seek jumps', () => {
+    let tracker = createPlaybackClockTracker(0, 1000);
+    // Manual big jump from 0s -> 45s while paused must NOT count as playing
+    tracker = updatePlaybackClockTracker(tracker, 45, 1100, YT_PLAYER_STATE.PAUSED);
+    expect(tracker.advancingStreak).toBe(0);
+    expect(
+      resolveYouTubePlayingState({
+        rawState: YT_PLAYER_STATE.PAUSED,
+        prevPlaying: false,
+        nowMs: 1100,
+        tracker,
+        pendingIntent: null,
+      }).isPlaying
+    ).toBe(false);
+
+    // Two consecutive natural forward ticks (45.0 -> 45.25 -> 45.5) prove video is playing even if state lags
+    tracker = updatePlaybackClockTracker(tracker, 45.25, 1350, undefined);
+    tracker = updatePlaybackClockTracker(tracker, 45.5, 1600, undefined);
+    expect(tracker.advancingStreak).toBe(2);
+    expect(
+      resolveYouTubePlayingState({
+        rawState: undefined,
+        prevPlaying: false,
+        nowMs: 1650,
+        tracker,
+        pendingIntent: null,
+      }).isPlaying
+    ).toBe(true);
+  });
+
+  it('preserves playing UI during brief buffering and respects pause/play intent grace windows', () => {
+    const tracker = createPlaybackClockTracker(12, 2000);
+
+    // Brief mid-song buffering stays playing (no play/pause button flicker)
+    expect(
+      resolveYouTubePlayingState({
+        rawState: YT_PLAYER_STATE.BUFFERING,
+        prevPlaying: true,
+        nowMs: 2100,
+        tracker,
+        pendingIntent: null,
+      }).isPlaying
+    ).toBe(true);
+
+    // Programmatic pause holds false briefly while iframe processes pauseVideo()
+    const pauseIntent = { target: 'pause' as const, issuedAtMs: 3000 };
+    expect(
+      resolveYouTubePlayingState({
+        rawState: YT_PLAYER_STATE.PLAYING,
+        prevPlaying: false,
+        nowMs: 3150,
+        tracker,
+        pendingIntent: pauseIntent,
+      }).isPlaying
+    ).toBe(false);
+
+    // If YouTube is STILL playing after grace window expires, reconcile honestly back to true
+    expect(
+      resolveYouTubePlayingState({
+        rawState: YT_PLAYER_STATE.PLAYING,
+        prevPlaying: false,
+        nowMs: 3600,
+        tracker,
+        pendingIntent: pauseIntent,
+      }).isPlaying
+    ).toBe(true);
+
+    // Stale-playing safety net flips back to false if state is undefined and clock freezes > 1.6s
+    expect(
+      resolveYouTubePlayingState({
+        rawState: undefined,
+        prevPlaying: true,
+        nowMs: 3700,
+        tracker,
+        pendingIntent: null,
+      }).isPlaying
+    ).toBe(false);
   });
 });

@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  createPlaybackClockTracker,
+  resolveTogglePlayAction,
+  resolveYouTubePlayingState,
+  updatePlaybackClockTracker,
+  YT_PLAYER_STATE,
+  type PlaybackClockTracker,
+  type PlaybackIntent,
+} from '../../core/player/playbackState';
+import {
   loadYouTubeIframeAPI,
   mapYouTubeErrorCode,
   type YTPlayerInstance,
@@ -33,12 +42,16 @@ export function useYouTubePlayer(options?: {
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
+  // Generation token tied to the YT.Player instance itself (NOT per-videoId effect cleanup)
+  // so reusing the iframe across songs never disables onStateChange / onReady / onError.
+  const playerGenRef = useRef(0);
   const loadedVideoIdRef = useRef<string | null>(null);
   const activeClipRef = useRef<ActiveClip | null>(null);
   const clipGuardRef = useRef<{ startTime: number; startedAt: number; reachedClip: boolean } | null>(
     null
   );
   const pendingSeekRef = useRef<{ seconds: number; shouldPlay: boolean } | null>(null);
+  const pendingIntentRef = useRef<PlaybackIntent | null>(null);
   const endedEmittedRef = useRef(false);
   const onEndedRef = useRef<(() => void) | undefined>(options?.onEnded);
   onEndedRef.current = options?.onEnded;
@@ -52,6 +65,7 @@ export function useYouTubePlayer(options?: {
   const [isReady, setIsReady] = useState(false);
   const isReadyRef = useRef(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const isPlayingRef = useRef(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRateState] = useState(1);
@@ -59,11 +73,148 @@ export function useYouTubePlayer(options?: {
   const lastYtTimeRef = useRef(0);
   const lastSyncPerfRef = useRef(0);
   const lastEmittedTimeRef = useRef(-1);
+  const clockTrackerRef = useRef<PlaybackClockTracker>(createPlaybackClockTracker(0, 0));
   const [volume, setVolumeState] = useState(100);
   const volumeRef = useRef(100);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const commitIsPlaying = useCallback((next: boolean) => {
+    if (isPlayingRef.current === next) return;
+    isPlayingRef.current = next;
+    setIsPlaying(next);
+  }, []);
+
+  const resetClockAnchor = useCallback((seconds: number) => {
+    const now = performance.now();
+    lastYtTimeRef.current = seconds;
+    lastSyncPerfRef.current = now;
+    clockTrackerRef.current = createPlaybackClockTracker(seconds, now);
+  }, []);
+
+  const handlePlayingEdge = useCallback((target: YTPlayerInstance) => {
+    pendingSeekRef.current = null;
+    endedEmittedRef.current = false;
+    stopTts();
+    applyPlayerAudio(target, volumeRef.current);
+    try {
+      const dur = target.getDuration();
+      if (typeof dur === 'number' && dur > 0) {
+        setDuration(dur);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const reconcileFromPlayer = useCallback(
+    (target: YTPlayerInstance | null, explicitState?: number, fromStateEvent = false) => {
+      if (!target) return;
+      try {
+        const now = performance.now();
+        const rawState = explicitState !== undefined ? explicitState : target.getPlayerState?.();
+        const ytTime = target.getCurrentTime?.();
+
+        if (typeof ytTime === 'number' && !Number.isNaN(ytTime)) {
+          clockTrackerRef.current = updatePlaybackClockTracker(
+            clockTrackerRef.current,
+            ytTime,
+            now,
+            rawState,
+            playbackRateRef.current
+          );
+        }
+
+        const wasPlaying = isPlayingRef.current;
+        const resolved = resolveYouTubePlayingState({
+          rawState,
+          prevPlaying: wasPlaying,
+          nowMs: now,
+          tracker: clockTrackerRef.current,
+          pendingIntent: pendingIntentRef.current,
+          fromStateEvent,
+        });
+
+        pendingIntentRef.current = resolved.nextIntent;
+        commitIsPlaying(resolved.isPlaying);
+
+        if (!wasPlaying && resolved.isPlaying) {
+          handlePlayingEdge(target);
+        }
+
+        if (typeof ytTime === 'number' && !Number.isNaN(ytTime)) {
+          let effectiveTime = ytTime;
+          if (Math.abs(ytTime - lastYtTimeRef.current) > 0.005 || !resolved.isPlaying) {
+            lastYtTimeRef.current = ytTime;
+            lastSyncPerfRef.current = now;
+            effectiveTime = ytTime;
+          } else if (resolved.isPlaying && lastSyncPerfRef.current > 0) {
+            const elapsedSec = (now - lastSyncPerfRef.current) / 1000;
+            effectiveTime = ytTime + Math.min(1.0, elapsedSec) * playbackRateRef.current;
+          }
+
+          if (Math.abs(effectiveTime - lastEmittedTimeRef.current) > 0.008) {
+            lastEmittedTimeRef.current = effectiveTime;
+            setCurrentTime(effectiveTime);
+          }
+
+          const clip = activeClipRef.current;
+          if (clip && resolved.isPlaying) {
+            const guard = clipGuardRef.current;
+            let readyToCheckEnd = true;
+            if (guard && !guard.reachedClip) {
+              if (ytTime >= guard.startTime - 1.0 && ytTime < clip.endTime - 0.15) {
+                guard.reachedClip = true;
+              } else if (now - guard.startedAt < 2500) {
+                readyToCheckEnd = false;
+              } else {
+                guard.reachedClip = true;
+              }
+            }
+
+            if (readyToCheckEnd && effectiveTime >= clip.endTime) {
+              if (clip.loop) {
+                resetClockAnchor(clip.startTime);
+                clipGuardRef.current = {
+                  startTime: clip.startTime,
+                  startedAt: now,
+                  reachedClip: false,
+                };
+                target.seekTo(clip.startTime, true);
+              } else {
+                pendingIntentRef.current = { target: 'pause', issuedAtMs: now };
+                commitIsPlaying(false);
+                target.pauseVideo();
+                activeClipRef.current = null;
+                clipGuardRef.current = null;
+              }
+            }
+          }
+        }
+
+        const dur = target.getDuration?.();
+        if (typeof dur === 'number' && dur > 0) {
+          setDuration(dur);
+        }
+
+        // Safety net if YouTube misses onStateChange(ENDED) on mobile/background tabs
+        if (
+          rawState === YT_PLAYER_STATE.ENDED &&
+          !activeClipRef.current &&
+          !endedEmittedRef.current &&
+          loadedVideoIdRef.current === videoIdRef.current
+        ) {
+          endedEmittedRef.current = true;
+          onEndedRef.current?.();
+        }
+      } catch {
+        // Player may be transitioning
+      }
+    },
+    [commitIsPlaying, handlePlayingEdge, resetClockAnchor]
+  );
+
   const destroyPlayer = useCallback(() => {
+    playerGenRef.current += 1;
     try {
       playerRef.current?.destroy();
     } catch {
@@ -71,11 +222,13 @@ export function useYouTubePlayer(options?: {
     }
     playerRef.current = null;
     loadedVideoIdRef.current = null;
+    pendingIntentRef.current = null;
     isReadyRef.current = false;
     setIsReady(false);
-    setIsPlaying(false);
+    commitIsPlaying(false);
     setDuration(0);
-  }, []);
+    resetClockAnchor(0);
+  }, [commitIsPlaying, resetClockAnchor]);
 
   useEffect(() => {
     if (!videoId || !containerRef.current) {
@@ -85,13 +238,13 @@ export function useYouTubePlayer(options?: {
       return;
     }
 
-    let cancelled = false;
+    let setupAborted = false;
 
     async function setup() {
       try {
         setErrorMsg(null);
         const YT = await loadYouTubeIframeAPI();
-        if (cancelled || !containerRef.current) return;
+        if (setupAborted || !containerRef.current) return;
 
         // If playerRef exists, check if its iframe is still attached inside containerRef
         const hasAttachedIframe = Boolean(containerRef.current.querySelector('iframe'));
@@ -108,13 +261,19 @@ export function useYouTubePlayer(options?: {
           endedEmittedRef.current = false;
           const pending = pendingSeekRef.current;
           if (pending?.shouldPlay) {
+            pendingIntentRef.current = { target: 'play', issuedAtMs: performance.now() };
+            resetClockAnchor(pending.seconds);
             playerRef.current.loadVideoById(videoId!, pending.seconds);
             applyPlayerAudio(playerRef.current, volumeRef.current);
             playerRef.current.playVideo();
+            lastEmittedTimeRef.current = pending.seconds;
             setCurrentTime(pending.seconds);
           } else {
+            pendingIntentRef.current = null;
+            resetClockAnchor(0);
             playerRef.current.cueVideoById(videoId!, 0);
             applyPlayerAudio(playerRef.current, volumeRef.current);
+            lastEmittedTimeRef.current = 0;
             setCurrentTime(0);
           }
           return;
@@ -125,6 +284,7 @@ export function useYouTubePlayer(options?: {
         loadedVideoIdRef.current = videoId;
         isReadyRef.current = false;
         setIsReady(false);
+        const myGen = ++playerGenRef.current;
         const mountEl = document.createElement('div');
         containerRef.current.innerHTML = '';
         containerRef.current.appendChild(mountEl);
@@ -141,7 +301,7 @@ export function useYouTubePlayer(options?: {
           },
           events: {
             onReady: (e) => {
-              if (cancelled) return;
+              if (playerGenRef.current !== myGen) return;
               isReadyRef.current = true;
               setIsReady(true);
               applyPlayerAudio(e.target, volumeRef.current);
@@ -153,10 +313,14 @@ export function useYouTubePlayer(options?: {
                 loadedVideoIdRef.current = latestId;
                 endedEmittedRef.current = false;
                 if (pending?.shouldPlay) {
+                  pendingIntentRef.current = { target: 'play', issuedAtMs: performance.now() };
+                  resetClockAnchor(pending.seconds);
                   stopTts();
                   e.target.loadVideoById(latestId, pending.seconds);
                   e.target.playVideo();
                 } else {
+                  pendingIntentRef.current = null;
+                  resetClockAnchor(0);
                   e.target.cueVideoById(latestId, 0);
                 }
                 return;
@@ -165,41 +329,34 @@ export function useYouTubePlayer(options?: {
               setDuration(e.target.getDuration() || 0);
               if (pending) {
                 pendingSeekRef.current = null;
+                resetClockAnchor(pending.seconds);
                 e.target.seekTo(pending.seconds, true);
                 if (pending.shouldPlay) {
+                  pendingIntentRef.current = { target: 'play', issuedAtMs: performance.now() };
                   stopTts();
                   applyPlayerAudio(e.target, volumeRef.current);
                   e.target.playVideo();
                 }
               }
+              reconcileFromPlayer(e.target);
             },
             onStateChange: (e) => {
-              if (cancelled) return;
-              const playing = e.data === YT.PlayerState.PLAYING;
-              setIsPlaying(playing);
-              try {
-                const t = e.target.getCurrentTime();
-                if (typeof t === 'number' && !Number.isNaN(t)) {
-                  lastYtTimeRef.current = t;
-                  lastSyncPerfRef.current = performance.now();
-                  lastEmittedTimeRef.current = t;
-                  setCurrentTime(t);
-                }
-              } catch {
-                // ignore
+              if (playerGenRef.current !== myGen) return;
+              if (e.data === YT.PlayerState.PAUSED || e.data === YT.PlayerState.ENDED) {
+                clockTrackerRef.current = {
+                  ...clockTrackerRef.current,
+                  advancingStreak: 0,
+                };
               }
-              if (playing) {
-                pendingSeekRef.current = null;
-                endedEmittedRef.current = false;
-                stopTts();
-                applyPlayerAudio(e.target, volumeRef.current);
-                setDuration(e.target.getDuration() || 0);
-              }
+              reconcileFromPlayer(e.target, e.data, true);
+
               if (e.data === YT.PlayerState.CUED && pendingSeekRef.current?.shouldPlay) {
                 const pending = pendingSeekRef.current;
                 pendingSeekRef.current = null;
+                pendingIntentRef.current = { target: 'play', issuedAtMs: performance.now() };
                 try {
                   if (pending.seconds > 0) {
+                    resetClockAnchor(pending.seconds);
                     e.target.seekTo(pending.seconds, true);
                   }
                   applyPlayerAudio(e.target, volumeRef.current);
@@ -208,6 +365,7 @@ export function useYouTubePlayer(options?: {
                   // ignore transitioning player errors
                 }
               }
+
               if (e.data === YT.PlayerState.ENDED) {
                 const wasClip = Boolean(activeClipRef.current);
                 activeClipRef.current = null;
@@ -219,15 +377,16 @@ export function useYouTubePlayer(options?: {
               }
             },
             onError: (e) => {
-              if (cancelled) return;
+              if (playerGenRef.current !== myGen) return;
               setErrorMsg(mapYouTubeErrorCode(e.data));
-              setIsPlaying(false);
+              pendingIntentRef.current = null;
+              commitIsPlaying(false);
               onErrorRef.current?.(e.data);
             },
           },
         });
       } catch (err) {
-        if (!cancelled) {
+        if (!setupAborted) {
           setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat YouTube player.');
         }
       }
@@ -236,91 +395,33 @@ export function useYouTubePlayer(options?: {
     void setup();
 
     return () => {
-      cancelled = true;
+      setupAborted = true;
     };
-  }, [videoId, reloadNonce, destroyPlayer]);
+  }, [videoId, reloadNonce, destroyPlayer, commitIsPlaying, reconcileFromPlayer, resetClockAnchor]);
 
-  // Smooth ~30fps clock interpolation locked to live player state between YouTube infoDelivery ticks
+  // Smooth ~30fps clock interpolation + authoritative playback state reconciliation
   useEffect(() => {
     if (!videoId) return;
     const interval = window.setInterval(() => {
-      const p = playerRef.current;
-      if (!p) return;
-      try {
-        const ytTime = p.getCurrentTime();
-        const now = performance.now();
-        const rawState = p.getPlayerState?.();
-        const actuallyPlaying = rawState === 1 || (rawState === undefined && isPlaying);
-        let effectiveTime = ytTime;
-
-        if (typeof ytTime === 'number' && !Number.isNaN(ytTime)) {
-          if (Math.abs(ytTime - lastYtTimeRef.current) > 0.005 || !actuallyPlaying) {
-            lastYtTimeRef.current = ytTime;
-            lastSyncPerfRef.current = now;
-            effectiveTime = ytTime;
-          } else if (actuallyPlaying && lastSyncPerfRef.current > 0) {
-            const elapsedSec = (now - lastSyncPerfRef.current) / 1000;
-            effectiveTime = ytTime + Math.min(1.0, elapsedSec) * playbackRateRef.current;
-          }
-
-          if (Math.abs(effectiveTime - lastEmittedTimeRef.current) > 0.008) {
-            lastEmittedTimeRef.current = effectiveTime;
-            setCurrentTime(effectiveTime);
-          }
-
-          const clip = activeClipRef.current;
-          if (clip && actuallyPlaying) {
-            const guard = clipGuardRef.current;
-            let readyToCheckEnd = true;
-            if (guard && !guard.reachedClip) {
-              if (ytTime >= guard.startTime - 1.0 && ytTime < clip.endTime - 0.15) {
-                guard.reachedClip = true;
-              } else if (now - guard.startedAt < 2500) {
-                readyToCheckEnd = false;
-              } else {
-                guard.reachedClip = true;
-              }
-            }
-
-            if (readyToCheckEnd && effectiveTime >= clip.endTime) {
-              if (clip.loop) {
-                lastYtTimeRef.current = clip.startTime;
-                lastSyncPerfRef.current = now;
-                clipGuardRef.current = {
-                  startTime: clip.startTime,
-                  startedAt: now,
-                  reachedClip: false,
-                };
-                p.seekTo(clip.startTime, true);
-              } else {
-                p.pauseVideo();
-                activeClipRef.current = null;
-                clipGuardRef.current = null;
-              }
-            }
-          }
-        }
-        const dur = p.getDuration();
-        if (typeof dur === 'number' && dur > 0) {
-          setDuration(dur);
-        }
-        // Safety net if YouTube misses onStateChange(ENDED) on mobile/background tabs
-        if (
-          rawState === 0 &&
-          !activeClipRef.current &&
-          !endedEmittedRef.current &&
-          loadedVideoIdRef.current === videoId
-        ) {
-          endedEmittedRef.current = true;
-          onEndedRef.current?.();
-        }
-      } catch {
-        // Player may be transitioning
-      }
+      reconcileFromPlayer(playerRef.current);
     }, 33);
 
-    return () => window.clearInterval(interval);
-  }, [videoId, isPlaying]);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        reconcileFromPlayer(playerRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('pageshow', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('pageshow', handleVisibilityOrFocus);
+    };
+  }, [videoId, reconcileFromPlayer]);
 
   useEffect(() => {
     return () => {
@@ -337,7 +438,8 @@ export function useYouTubePlayer(options?: {
 
       if (!nextVideoId) {
         pendingSeekRef.current = null;
-        setIsPlaying(false);
+        pendingIntentRef.current = null;
+        commitIsPlaying(false);
         lastEmittedTimeRef.current = 0;
         setCurrentTime(0);
         destroyPlayer();
@@ -352,8 +454,7 @@ export function useYouTubePlayer(options?: {
       ) {
         pendingSeekRef.current = null;
         if (restartIfSame) {
-          lastYtTimeRef.current = 0;
-          lastSyncPerfRef.current = performance.now();
+          resetClockAnchor(0);
           lastEmittedTimeRef.current = 0;
           setCurrentTime(0);
           try {
@@ -363,6 +464,7 @@ export function useYouTubePlayer(options?: {
           }
         }
         if (autoPlay) {
+          pendingIntentRef.current = { target: 'play', issuedAtMs: performance.now() };
           stopTts();
           applyPlayerAudio(playerRef.current, volumeRef.current);
           playerRef.current.playVideo();
@@ -374,10 +476,12 @@ export function useYouTubePlayer(options?: {
       if (isReadyRef.current && playerRef.current && containerRef.current?.querySelector('iframe')) {
         loadedVideoIdRef.current = nextVideoId;
         pendingSeekRef.current = autoPlay ? { seconds: 0, shouldPlay: true } : null;
-        setIsPlaying(false);
+        pendingIntentRef.current = autoPlay
+          ? { target: 'play', issuedAtMs: performance.now() }
+          : null;
+        commitIsPlaying(false);
         setDuration(0);
-        lastYtTimeRef.current = 0;
-        lastSyncPerfRef.current = performance.now();
+        resetClockAnchor(0);
         lastEmittedTimeRef.current = 0;
         setCurrentTime(0);
         setVideoId(nextVideoId);
@@ -398,57 +502,94 @@ export function useYouTubePlayer(options?: {
       }
 
       pendingSeekRef.current = autoPlay ? { seconds: 0, shouldPlay: true } : null;
-      setIsPlaying(false);
+      pendingIntentRef.current = autoPlay
+        ? { target: 'play', issuedAtMs: performance.now() }
+        : null;
+      commitIsPlaying(false);
+      resetClockAnchor(0);
       lastEmittedTimeRef.current = 0;
       setCurrentTime(0);
       setVideoId(nextVideoId);
     },
-    [destroyPlayer]
+    [commitIsPlaying, destroyPlayer, resetClockAnchor]
   );
 
   const play = useCallback(() => {
     stopTts();
     activeClipRef.current = null;
     clipGuardRef.current = null;
-    if (!isReady) {
-      pendingSeekRef.current = { seconds: currentTime, shouldPlay: true };
+    pendingIntentRef.current = { target: 'play', issuedAtMs: performance.now() };
+    if (!isReadyRef.current || !playerRef.current) {
+      pendingSeekRef.current = {
+        seconds: Math.max(0, lastEmittedTimeRef.current),
+        shouldPlay: true,
+      };
       return;
     }
     applyPlayerAudio(playerRef.current, volumeRef.current);
-    playerRef.current?.playVideo();
-  }, [isReady, currentTime]);
+    try {
+      playerRef.current.playVideo();
+    } catch {
+      // ignore transitioning player errors
+    }
+  }, []);
 
   const pause = useCallback(() => {
     activeClipRef.current = null;
     clipGuardRef.current = null;
     pendingSeekRef.current = null;
-    playerRef.current?.pauseVideo();
-  }, []);
+    pendingIntentRef.current = { target: 'pause', issuedAtMs: performance.now() };
+    clockTrackerRef.current = {
+      ...clockTrackerRef.current,
+      advancingStreak: 0,
+    };
+    commitIsPlaying(false);
+    try {
+      playerRef.current?.pauseVideo();
+    } catch {
+      // ignore transitioning player errors
+    }
+  }, [commitIsPlaying]);
 
   const togglePlay = useCallback(() => {
-    if (isPlaying) pause();
+    let rawState: number | undefined;
+    try {
+      rawState = playerRef.current?.getPlayerState?.();
+    } catch {
+      rawState = undefined;
+    }
+    const action = resolveTogglePlayAction({
+      rawState,
+      prevPlaying: isPlayingRef.current,
+      nowMs: performance.now(),
+      tracker: clockTrackerRef.current,
+    });
+    if (action === 'pause') pause();
     else play();
-  }, [isPlaying, pause, play]);
+  }, [pause, play]);
 
   const seekTo = useCallback(
     (seconds: number, shouldPlay = true) => {
       const clamped = Math.max(0, seconds);
-      lastYtTimeRef.current = clamped;
-      lastSyncPerfRef.current = performance.now();
+      resetClockAnchor(clamped);
       lastEmittedTimeRef.current = clamped;
       setCurrentTime(clamped);
-      if (!isReady || !playerRef.current) {
+      if (!isReadyRef.current || !playerRef.current) {
         pendingSeekRef.current = { seconds: clamped, shouldPlay };
+        pendingIntentRef.current = shouldPlay
+          ? { target: 'play', issuedAtMs: performance.now() }
+          : null;
         return;
       }
       playerRef.current.seekTo(clamped, true);
       if (shouldPlay) {
+        pendingIntentRef.current = { target: 'play', issuedAtMs: performance.now() };
         stopTts();
         applyPlayerAudio(playerRef.current, volumeRef.current);
         playerRef.current.playVideo();
       }
     },
-    [isReady]
+    [resetClockAnchor]
   );
 
   const playClip = useCallback(
@@ -457,9 +598,9 @@ export function useYouTubePlayer(options?: {
       const paddedStart = Math.max(0, startTime);
       const paddedEnd = Math.max(paddedStart + 0.8, endTime + 0.1);
       const now = performance.now();
-      lastYtTimeRef.current = paddedStart;
-      lastSyncPerfRef.current = now;
+      resetClockAnchor(paddedStart);
       clipGuardRef.current = { startTime: paddedStart, startedAt: now, reachedClip: false };
+      pendingIntentRef.current = { target: 'play', issuedAtMs: now };
 
       if (targetVideoId && targetVideoId !== loadedVideoIdRef.current) {
         activeClipRef.current = { startTime: paddedStart, endTime: paddedEnd, loop };
@@ -486,7 +627,7 @@ export function useYouTubePlayer(options?: {
       lastEmittedTimeRef.current = paddedStart;
       setCurrentTime(paddedStart);
     },
-    [isReady]
+    [resetClockAnchor]
   );
 
   const setClipLoop = useCallback((clip: ActiveClip | null) => {
