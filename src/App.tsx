@@ -32,6 +32,7 @@ import {
   DEFAULT_ACCOUNT_ID,
   DEFAULT_SETTINGS,
   createPlaylist,
+  deduplicateSongs,
   deleteDeckAndCards,
   deleteSongAndRelated,
   ensureActiveAccount,
@@ -52,6 +53,10 @@ import {
   touchDeckReviewed,
   updateSettings,
 } from './core/storage/db';
+import {
+  findMatchingExistingSong,
+  scoreSongLyricsQuality,
+} from './core/storage/songDedupe';
 import type {
   AppSettings,
   DailyStreakLog,
@@ -522,7 +527,7 @@ export function App() {
       : { syncLevel: 'unsynced' as const, lines: [] };
 
     const now = Date.now();
-    const newSong: Song = {
+    const candidateSong: Song = {
       id: `song_${videoId}_${now}`,
       videoId,
       sourceUrl: rawUrl,
@@ -538,13 +543,44 @@ export function App() {
       lastOpenedAt: now,
     };
 
-    await saveSong(newSong);
-    setActiveSong(newSong);
+    // Prevent duplicate songs (same title + artist from a different YouTube upload/MV)
+    // and automatically keep whichever version has better detected lyrics.
+    const existingLibrary = await listRecentSongs(500);
+    const duplicateMatch = findMatchingExistingSong(existingLibrary, candidateSong);
+    if (duplicateMatch) {
+      const candidateIsBetter =
+        scoreSongLyricsQuality(candidateSong) > scoreSongLyricsQuality(duplicateMatch);
+      const mergedSong: Song = candidateIsBetter
+        ? {
+            ...candidateSong,
+            id: duplicateMatch.id,
+            accountId: duplicateMatch.accountId,
+            isFavorite: duplicateMatch.isFavorite,
+            createdAt: duplicateMatch.createdAt,
+            lastOpenedAt: now,
+          }
+        : {
+            ...duplicateMatch,
+            thumbnailUrl: duplicateMatch.thumbnailUrl || candidateSong.thumbnailUrl,
+            lastOpenedAt: now,
+          };
+      await saveSong(mergedSong);
+      setActiveSong(mergedSong);
+      player.loadVideo(mergedSong.videoId, true);
+      goToRoute('studio');
+      await reloadAllData();
+      scheduleCloudSync();
+      void ensureSongTranslated(mergedSong);
+      return;
+    }
+
+    await saveSong(candidateSong);
+    setActiveSong(candidateSong);
     player.loadVideo(videoId, true);
     goToRoute('studio');
     await reloadAllData();
     scheduleCloudSync();
-    void ensureSongTranslated(newSong);
+    void ensureSongTranslated(candidateSong);
   };
 
   const handleImportYouTubePlaylist = async (
@@ -570,6 +606,7 @@ export function App() {
     }
 
     const orderedSongIds: string[] = new Array(targetIds.length);
+    const knownLibrary: Song[] = await listRecentSongs(500);
     let doneCount = 0;
 
     for (let i = 0; i < targetIds.length; i += 3) {
@@ -609,8 +646,28 @@ export function App() {
               createdAt: now,
               lastOpenedAt: now + idx,
             };
-            await saveSong(song);
-            orderedSongIds[idx] = song.id;
+
+            const dup = findMatchingExistingSong(knownLibrary, song);
+            if (dup) {
+              if (scoreSongLyricsQuality(song) > scoreSongLyricsQuality(dup)) {
+                const upgraded: Song = {
+                  ...song,
+                  id: dup.id,
+                  accountId: dup.accountId,
+                  isFavorite: dup.isFavorite,
+                  createdAt: dup.createdAt,
+                  lastOpenedAt: Math.max(dup.lastOpenedAt, now),
+                };
+                await saveSong(upgraded);
+                const dupIdx = knownLibrary.findIndex((k) => k.id === dup.id);
+                if (dupIdx >= 0) knownLibrary[dupIdx] = upgraded;
+              }
+              orderedSongIds[idx] = dup.id;
+            } else {
+              await saveSong(song);
+              knownLibrary.push(song);
+              orderedSongIds[idx] = song.id;
+            }
           }
           doneCount++;
           onProgress?.(`Memuat lagu (${doneCount}/${targetIds.length})...`);
@@ -1470,6 +1527,20 @@ export function App() {
                 if (activeSong?.id === id) setActiveSong(null);
                 await reloadAllData();
                 scheduleCloudSync();
+              }}
+              onDeduplicateSongs={async () => {
+                const res = await deduplicateSongs();
+                if (res.removedSongs > 0) {
+                  if (activeSong && res.winnerByLoserId[activeSong.id]) {
+                    const winnerId = res.winnerByLoserId[activeSong.id];
+                    const nextSongs = await listRecentSongs(500);
+                    const winnerSong = nextSongs.find((s) => s.id === winnerId) ?? null;
+                    setActiveSong(winnerSong);
+                  }
+                  await reloadAllData();
+                  scheduleCloudSync();
+                }
+                return res;
               }}
               onChanged={async () => {
                 await reloadAllData();

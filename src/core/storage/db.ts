@@ -11,6 +11,7 @@ import type {
   Song,
   UserAccount,
 } from '../types';
+import { findDuplicateSongGroups, mergeWinnerWithLosers } from './songDedupe';
 
 export interface DictCacheEntry {
   key: 'cedict' | 'hanziDecomp' | 'jmdict' | 'kanjidic';
@@ -353,6 +354,137 @@ export async function deleteSongAndRelated(songId: string): Promise<void> {
   recordCloudTombstone('songs', songId, ownerId, now);
   for (const d of relatedDecks) recordCloudTombstone('decks', d.id, d.accountId ?? ownerId, now);
   for (const c of relatedCards) recordCloudTombstone('cards', c.id, c.accountId ?? ownerId, now);
+}
+
+export interface DeduplicateSongsResult {
+  mergedGroups: number;
+  removedSongs: number;
+  updatedPlaylists: number;
+  updatedDecks: number;
+  winnerByLoserId: Record<string, string>;
+}
+
+/**
+ * Safely deduplicates songs for the active account:
+ * - Keeps the song in each duplicate group with the best lyrics detection quality
+ * - Preserves Favorites & latest opened timestamps
+ * - Re-points Playlists, Decks, and Flashcards to the winner ID before removing losers
+ * - Records cloud tombstones so Neon Cloud Sync stays clean across devices
+ */
+export async function deduplicateSongs(
+  accountId = getActiveAccountId()
+): Promise<DeduplicateSongsResult> {
+  const allSongs = (await db.songs.toArray()).filter((s) =>
+    belongsToAccount(s.accountId, accountId)
+  );
+  const groups = findDuplicateSongGroups(allSongs);
+  if (groups.length === 0) {
+    return {
+      mergedGroups: 0,
+      removedSongs: 0,
+      updatedPlaylists: 0,
+      updatedDecks: 0,
+      winnerByLoserId: {},
+    };
+  }
+
+  const now = Date.now();
+  const winnerByLoserId: Record<string, string> = {};
+  const losersToDelete: Song[] = [];
+  const winnersToSave: Song[] = [];
+
+  for (const group of groups) {
+    const mergedWinner = mergeWinnerWithLosers(group.winner, group.losers, now);
+    winnersToSave.push({
+      ...mergedWinner,
+      accountId: mergedWinner.accountId ?? accountId,
+    });
+    for (const loser of group.losers) {
+      winnerByLoserId[loser.id] = mergedWinner.id;
+      losersToDelete.push(loser);
+    }
+  }
+
+  let updatedPlaylists = 0;
+  let updatedDecks = 0;
+
+  await db.transaction('rw', [db.songs, db.playlists, db.decks, db.cards], async () => {
+    for (const w of winnersToSave) {
+      await db.songs.put(w);
+    }
+
+    const accountPlaylists = (await db.playlists.toArray()).filter((p) =>
+      belongsToAccount(p.accountId, accountId)
+    );
+    for (const pl of accountPlaylists) {
+      let changed = false;
+      const nextIds: string[] = [];
+      const seen = new Set<string>();
+      for (const sid of pl.songIds) {
+        const mapped = winnerByLoserId[sid] ?? sid;
+        if (mapped !== sid) changed = true;
+        if (!seen.has(mapped)) {
+          seen.add(mapped);
+          nextIds.push(mapped);
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) {
+        updatedPlaylists += 1;
+        await db.playlists.put({
+          ...pl,
+          songIds: nextIds,
+          updatedAt: now,
+        });
+      }
+    }
+
+    const accountDecks = (await db.decks.toArray()).filter((d) =>
+      belongsToAccount(d.accountId, accountId)
+    );
+    for (const deck of accountDecks) {
+      const mapped = winnerByLoserId[deck.songId];
+      if (mapped && mapped !== deck.songId) {
+        updatedDecks += 1;
+        await db.decks.put({
+          ...deck,
+          songId: mapped,
+          updatedAt: now,
+        });
+      }
+    }
+
+    const accountCards = (await db.cards.toArray()).filter((c) =>
+      belongsToAccount(c.accountId, accountId)
+    );
+    for (const card of accountCards) {
+      const mapped = winnerByLoserId[card.songId];
+      if (mapped && mapped !== card.songId) {
+        await db.cards.put({
+          ...card,
+          songId: mapped,
+          updatedAt: now,
+        });
+      }
+    }
+
+    if (losersToDelete.length > 0) {
+      await db.songs.bulkDelete(losersToDelete.map((l) => l.id));
+    }
+  });
+
+  for (const loser of losersToDelete) {
+    recordCloudTombstone('songs', loser.id, loser.accountId ?? accountId, now);
+  }
+
+  return {
+    mergedGroups: groups.length,
+    removedSongs: losersToDelete.length,
+    updatedPlaylists,
+    updatedDecks,
+    winnerByLoserId,
+  };
 }
 
 // --- Playlists ---

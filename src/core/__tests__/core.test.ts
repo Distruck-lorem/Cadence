@@ -73,6 +73,12 @@ import {
   getMonthCalendarCells,
   toLocalDateKey,
 } from '../srs/streakEngine';
+import {
+  findDuplicateSongGroups,
+  findMatchingExistingSong,
+  mergeWinnerWithLosers,
+  scoreSongLyricsQuality,
+} from '../storage/songDedupe';
 import type { DailyStreakLog, Song } from '../types';
 
 const mockCedict = {
@@ -1300,5 +1306,89 @@ describe('M18: Expanded Multi-Source Lyrics (LyricsPlus, SimpMusic Credits, Slas
       { targetDuration: 256, expectedTitle: 'Lemon', expectedArtist: '米津玄師' }
     );
     expect(ranked[0].id).toBe(-2);
+  });
+});
+
+describe('M19: Duplicate Song Detection & Best-Lyrics Keeper', () => {
+  it('groups duplicates by title+artist or videoId, picks best lyrics, preserves favorites, and protects Live/Sped-Up editions', () => {
+    const mkLine = (i: number, translation?: string) => ({
+      index: i,
+      startTime: i * 4,
+      endTime: i * 4 + 3,
+      rawText: `歌词${i}`,
+      tokens: [{ text: `歌词${i}`, isCjk: true }],
+      translation,
+    });
+
+    const unsyncedRed: Song = {
+      id: 'song_red',
+      videoId: 'vidRed12345',
+      title: '抽纸 (Official MV)',
+      artist: 'Li-2c - Topic',
+      language: 'zh',
+      syncLevel: 'unsynced',
+      rawLyrics: '',
+      lines: [],
+      isFavorite: true,
+      createdAt: 1000,
+      lastOpenedAt: 5000,
+    };
+
+    const syncedGreen: Song = {
+      id: 'song_green',
+      videoId: 'vidGrn12345',
+      title: '抽纸',
+      artist: 'Li-2c',
+      language: 'zh',
+      syncLevel: 'enhanced',
+      rawLyrics: '[00:00.00]<00:00.00>歌词0',
+      lines: [mkLine(0, 'Lirik 0'), mkLine(1, 'Lirik 1')],
+      isFavorite: false,
+      createdAt: 2000,
+      lastOpenedAt: 3000,
+    };
+
+    const liveEdition: Song = {
+      id: 'song_live',
+      videoId: 'vidLiv12345',
+      title: '抽纸 (Live)',
+      artist: 'Li-2c',
+      language: 'zh',
+      syncLevel: 'line',
+      rawLyrics: '[00:00.00]歌词0',
+      lines: [mkLine(0)],
+      createdAt: 3000,
+      lastOpenedAt: 3000,
+    };
+
+    expect(scoreSongLyricsQuality(syncedGreen)).toBeGreaterThan(scoreSongLyricsQuality(liveEdition));
+    expect(scoreSongLyricsQuality(liveEdition)).toBeGreaterThan(scoreSongLyricsQuality(unsyncedRed));
+
+    const groups = findDuplicateSongGroups([unsyncedRed, syncedGreen, liveEdition]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].winner.id).toBe('song_green');
+    expect(groups[0].losers.map((l) => l.id)).toEqual(['song_red']);
+
+    // Merging preserves favorite star & latest lastOpenedAt from the unsynced loser
+    const merged = mergeWinnerWithLosers(groups[0].winner, groups[0].losers, 9000);
+    expect(merged.isFavorite).toBe(true);
+    expect(merged.lastOpenedAt).toBe(5000);
+    expect(merged.syncLevel).toBe('enhanced');
+
+    // Existing song lookup matches title+artist duplicates on future imports, but NOT Live edition
+    expect(
+      findMatchingExistingSong([syncedGreen, liveEdition], {
+        videoId: 'vidNew99999',
+        title: '抽纸 (Official Audio)',
+        artist: 'Li-2c',
+      })?.id
+    ).toBe('song_green');
+    expect(
+      findMatchingExistingSong([syncedGreen, liveEdition], {
+        videoId: 'vidSpd99999',
+        title: '抽纸 (Sped Up)',
+        artist: 'Li-2c',
+      })
+    ).toBeNull();
   });
 });
