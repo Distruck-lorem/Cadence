@@ -106,6 +106,22 @@ export function mergeDecksBalanced(params: {
     (uniqueSongTitles.length > 2 ? ` (+${uniqueSongTitles.length - 2})` : '');
 
   const allSentence = decksToMerge.every((d) => d.mode === 'sentence');
+  const cardLangs = new Set(
+    mergedCards
+      .map((c) => c.language)
+      .filter((l): l is 'zh' | 'ja' => l === 'zh' || l === 'ja')
+  );
+  const deckLangs = new Set(
+    decksToMerge
+      .map((d) => d.language)
+      .filter((l): l is 'zh' | 'ja' => l === 'zh' || l === 'ja')
+  );
+  const resolvedLang =
+    cardLangs.size === 1
+      ? Array.from(cardLangs)[0]
+      : cardLangs.size === 0 && deckLangs.size === 1
+        ? Array.from(deckLangs)[0]
+        : undefined;
 
   const mergedDeck: Deck = {
     id: mergedDeckId,
@@ -117,6 +133,7 @@ export function mergeDecksBalanced(params: {
         ? uniqueArtists[0]
         : `${decksToMerge.length} Deck Lagu`,
     mode: allSentence ? 'sentence' : 'vocab',
+    ...(resolvedLang ? { language: resolvedLang } : {}),
     createdAt: now,
   };
 

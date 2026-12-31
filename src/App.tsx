@@ -46,7 +46,9 @@ import {
   savePlaylist,
   saveSong,
   setActiveAccountId,
+  toggleDeckFavorite,
   toggleSongFavorite,
+  touchDeckReviewed,
   updateSettings,
 } from './core/storage/db';
 import type {
@@ -947,7 +949,19 @@ export function App() {
     }
   }, [cards.length, handleStartReviewAll]);
 
+  const handleToggleDeckFavorite = async (deckId: string) => {
+    const updated = await toggleDeckFavorite(deckId);
+    if (!updated) return;
+    await reloadAllData();
+    scheduleCloudSync();
+  };
+
   const handleStartReviewDeck = async (deckId: string, practiceAll = false) => {
+    void touchDeckReviewed(deckId).then(async (updated) => {
+      if (!updated) return;
+      await reloadAllData();
+      scheduleCloudSync();
+    });
     setActiveDeckId(deckId);
     setPracticeAllMode(practiceAll);
     setReviewSessionId((n) => n + 1);
@@ -1378,9 +1392,11 @@ export function App() {
             <DecksPage
               decks={decks}
               cards={cards}
+              songs={songs}
               nowMs={clockNow}
               onStartReviewDeck={(id) => void handleStartReviewDeck(id, false)}
               onStartPracticeDeck={(id) => void handleStartReviewDeck(id, true)}
+              onToggleFavoriteDeck={handleToggleDeckFavorite}
               onDeleteDeck={async (id) => {
                 await deleteDeckAndCards(id);
                 await reloadAllData();

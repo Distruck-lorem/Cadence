@@ -5,6 +5,11 @@ import {
 } from '../audio/audioGraphService';
 import { mergeEntityCollections, mergeStreakLogs } from '../cloud/syncMerge';
 import { buildDeckCandidates, createDeckAndCardsFromCandidates } from '../deck-builder/deckBuilder';
+import {
+  buildCategorizedDecks,
+  countDecksByCategory,
+  filterAndSortDecks,
+} from '../deck-builder/deckCategories';
 import { mergeDecksBalanced } from '../deck-builder/deckMerger';
 import { createJapaneseAdapter } from '../language/japaneseAdapter';
 import { createMandarinAdapter } from '../language/mandarinAdapter';
@@ -1010,5 +1015,119 @@ describe('M14: Multi-Signal YouTube Play/Pause Detection', () => {
         pendingIntent: null,
       }).isPlaying
     ).toBe(false);
+  });
+});
+
+describe('M15: Deck Categorization (Recent, Favorite, Language)', () => {
+  it('categorizes decks by recent study activity, favorite flag, and Mandarin/Japanese/mixed language', () => {
+    const zhSong: Song = {
+      id: 'song_zh',
+      videoId: 'vid_zh_12345',
+      title: '晴天',
+      artist: 'Jay Chou',
+      language: 'zh',
+      syncLevel: 'line',
+      rawLyrics: '',
+      lines: [],
+      createdAt: 1000,
+      lastOpenedAt: 1000,
+    };
+    const jaSong: Song = {
+      id: 'song_ja',
+      videoId: 'vid_ja_12345',
+      title: '夜に駆ける',
+      artist: 'YOASOBI',
+      language: 'ja',
+      syncLevel: 'line',
+      rawLyrics: '',
+      lines: [],
+      createdAt: 2000,
+      lastOpenedAt: 2000,
+    };
+
+    const decks = [
+      {
+        id: 'd_zh_old_reviewed',
+        songId: 'song_zh',
+        title: '晴天 (Kosakata)',
+        songTitle: '晴天',
+        artist: 'Jay Chou',
+        mode: 'vocab' as const,
+        isFavorite: false,
+        lastReviewedAt: 9000,
+        createdAt: 1000,
+      },
+      {
+        id: 'd_ja_fav',
+        songId: 'song_ja',
+        title: '夜に駆ける (Kosakata)',
+        songTitle: '夜に駆ける',
+        artist: 'YOASOBI',
+        mode: 'vocab' as const,
+        language: 'ja' as const,
+        isFavorite: true,
+        createdAt: 5000,
+      },
+      {
+        id: 'd_mixed',
+        songId: 'song_zh',
+        title: 'Mix Deck',
+        songTitle: '晴天 • 夜に駆ける',
+        artist: '2 Deck Lagu',
+        mode: 'vocab' as const,
+        isFavorite: true,
+        createdAt: 3000,
+      },
+    ];
+
+    const mkCard = (id: string, deckId: string, songId: string, language: 'zh' | 'ja', targetText: string) => ({
+      id,
+      deckId,
+      songId,
+      language,
+      mode: 'vocab' as const,
+      targetText,
+      pinyin: '',
+      definitions: [],
+      lineText: targetText,
+      lineIndex: 0,
+      videoId: 'vid_12345678',
+      startTime: 0,
+      endTime: 3,
+      dueAt: 1000,
+      createdAt: 1000,
+      srsData: { reps: 0, state: 0 },
+    });
+
+    const cards = [
+      mkCard('c1', 'd_zh_old_reviewed', 'song_zh', 'zh', '晴天'),
+      mkCard('c2', 'd_ja_fav', 'song_ja', 'ja', '夜に駆ける'),
+      mkCard('c3', 'd_mixed', 'song_zh', 'zh', '故事'),
+      mkCard('c4', 'd_mixed', 'song_ja', 'ja', 'ありがとう'),
+    ];
+
+    const items = buildCategorizedDecks(decks, cards, [zhSong, jaSong]);
+    const counts = countDecksByCategory(items);
+    expect(counts).toEqual({
+      recent: 3,
+      favorite: 2,
+      zh: 1,
+      ja: 1,
+      mixed: 1,
+    });
+
+    // Recent puts lastReviewedAt=9000 first even though createdAt was oldest
+    expect(filterAndSortDecks(items, 'recent').map((i) => i.deck.id)).toEqual([
+      'd_zh_old_reviewed',
+      'd_ja_fav',
+      'd_mixed',
+    ]);
+    expect(filterAndSortDecks(items, 'favorite').map((i) => i.deck.id)).toEqual([
+      'd_ja_fav',
+      'd_mixed',
+    ]);
+    expect(filterAndSortDecks(items, 'zh').map((i) => i.deck.id)).toEqual(['d_zh_old_reviewed']);
+    expect(filterAndSortDecks(items, 'ja').map((i) => i.deck.id)).toEqual(['d_ja_fav']);
+    expect(filterAndSortDecks(items, 'mixed').map((i) => i.deck.id)).toEqual(['d_mixed']);
   });
 });

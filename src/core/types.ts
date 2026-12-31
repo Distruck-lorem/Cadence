@@ -106,6 +106,8 @@ export interface Deck {
   artist: string;
   mode: DeckMode;
   language?: 'zh' | 'ja';
+  isFavorite?: boolean;
+  lastReviewedAt?: number;
   createdAt: number;
   updatedAt?: number;
 }

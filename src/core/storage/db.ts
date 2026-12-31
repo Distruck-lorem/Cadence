@@ -425,6 +425,33 @@ export async function saveDeck(deck: Deck): Promise<void> {
   });
 }
 
+export async function toggleDeckFavorite(deckId: string): Promise<Deck | null> {
+  const deck = await db.decks.get(deckId);
+  if (!deck) return null;
+  const next: Deck = {
+    ...deck,
+    accountId: deck.accountId ?? getActiveAccountId(),
+    isFavorite: !deck.isFavorite,
+    updatedAt: Date.now(),
+  };
+  await db.decks.put(next);
+  return next;
+}
+
+export async function touchDeckReviewed(deckId: string): Promise<Deck | null> {
+  const deck = await db.decks.get(deckId);
+  if (!deck) return null;
+  const now = Date.now();
+  const next: Deck = {
+    ...deck,
+    accountId: deck.accountId ?? getActiveAccountId(),
+    lastReviewedAt: now,
+    updatedAt: now,
+  };
+  await db.decks.put(next);
+  return next;
+}
+
 export async function saveDeckWithCards(deck: Deck, cards: Flashcard[]): Promise<void> {
   const now = Date.now();
   const accountId = deck.accountId ?? getActiveAccountId();
