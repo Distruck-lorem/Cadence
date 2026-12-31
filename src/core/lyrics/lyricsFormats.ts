@@ -6,11 +6,24 @@ export interface YtmTimedLyricEntry {
   };
 }
 
+export interface LyricsPlusSyllable {
+  time?: number;
+  duration?: number;
+  text?: string;
+}
+
+export interface LyricsPlusLine {
+  time?: number;
+  duration?: number;
+  text?: string;
+  syllabus?: LyricsPlusSyllable[];
+}
+
 const CREDIT_PREFIX_RE =
-  /^(?:作词|作詞|作曲|编曲|編曲|制作人|製作人|监制|監製|出品|发行|發行|混音|母带|母帶|录音|錄音|吉他|贝斯|貝斯|鼓|键盘|鍵盤|钢琴|鋼琴|弦乐|弦樂|和声|和聲|合音|人声|人聲|统筹|統籌|策划|策劃|企划|企劃|文案|封面|演唱|原唱|翻唱|词|詞|曲|OP|SP|Lyrics?\s*by|Composed\s*by|Arranged\s*by|Produced\s*by|Written\s*by)\s*[:：]/i;
+  /^(?:作词|作詞|作曲|编曲|編曲|词曲|詞曲|制作人|製作人|制作团队|製作團隊|配唱制作人|监制|監製|出品人|出品|发行|發行|混音师|混音師|混音|母带工程师|母帶工程師|母带|母帶|录音师|錄音師|录音棚|錄音棚|录音|錄音|音频编辑|音頻編輯|人声编辑|人聲編輯|音乐总监|音樂總監|声乐指导|聲樂指導|和声编写|和聲編寫|吉他|贝斯|貝斯|鼓|键盘|鍵盤|钢琴|鋼琴|弦乐|弦樂|和声|和聲|合音|人声|人聲|统筹|統籌|策划|策劃|企划|企劃|文案|封面|演唱|原唱|翻唱|词|詞|曲|版权|版權|OP|SP|Lyrics?\s*by|Composed\s*by|Arranged\s*by|Produced\s*by|Written\s*by|Mixed\s*by|Mastered\s*by)\s*[:：]/i;
 
 const NETEASE_NOTICE_RE =
-  /^(?:纯音乐，请欣赏|純音樂，請欣賞|此歌曲为没有填词的纯音乐|此歌曲為沒有填詞的純音樂|暂无歌词|暫無歌詞|该歌词不支持自动滚动)/;
+  /^(?:纯音乐，请欣赏|純音樂，請欣賞|此歌曲为没有填词的纯音乐|此歌曲為沒有填詞的純音樂|暂无歌词|暫無歌詞|该歌词不支持自动滚动|未经著作权人书面许可|未經著作權人書面許可)/;
 
 const SPEED_EDIT_RE =
   /\b(sped\s*up|speed\s*up|slowed(?:\s*(?:down|\+|&|and)?\s*(?:reverb)?)?|nightcore|daycore|加速版?|降调版?|慢速版?|倍速)\b/i;
@@ -148,7 +161,7 @@ export function convertNeteaseYrcToEnhancedLrc(yrcText: string): string | null {
 }
 
 /**
- * Strips NetEase JSON credit headers and leading credit lines from standard LRC.
+ * Strips NetEase/QQ/KuGou/SimpMusic JSON headers and leading studio credit lines from standard or Enhanced LRC.
  */
 export function cleanNeteaseLrc(lrcText: string): { synced: string | null; plain: string | null } {
   const rawLines = lrcText
@@ -166,28 +179,115 @@ export function cleanNeteaseLrc(lrcText: string): { synced: string | null; plain
     const m = line.match(/^((?:\[\d{1,3}:\d{2}(?:[.,:]\d{1,3})?\])+)(.*)$/);
     if (m) {
       const tags = m[1];
-      const text = m[2].trim();
-      if (!text) continue;
-      if (isLyricsCreditLine(text)) continue;
-      // Drop early song-title credit lines like "距离-郑润泽" right at 00:00
-      if (timedLines.length === 0 && /^\[00:0[0-2]\./.test(tags) && /[-–—]/.test(text) && text.length < 36) {
+      const rawBody = m[2].trim();
+      const plainBody = rawBody
+        .replace(/<\s*(?:\d{1,2}:)?\d{1,3}:\d{2}(?:[.,:]\d{1,3})?\s*>/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!plainBody) continue;
+      if (isLyricsCreditLine(plainBody)) continue;
+      // Drop early song-title credit lines like "距离 - 郑润泽" right at 00:00..00:03
+      if (
+        timedLines.length === 0 &&
+        /^\[00:0[0-3]\./.test(tags) &&
+        /[-–—]/.test(plainBody) &&
+        plainBody.length < 40
+      ) {
         continue;
       }
       seenTimes.add(tags);
-      timedLines.push(`${tags}${text}`);
-      plainLines.push(text);
+      timedLines.push(`${tags}${rawBody}`);
+      plainLines.push(plainBody);
     } else if (!/^\[[a-z]+:/i.test(line) && !isLyricsCreditLine(line)) {
       plainLines.push(line);
     }
   }
 
-  if (timedLines.length > 0 && (seenTimes.size > 1 || (timedLines.length === 1 && !timedLines[0].startsWith('[00:00')))) {
+  if (
+    timedLines.length > 0 &&
+    (seenTimes.size > 1 || (timedLines.length === 1 && !timedLines[0].startsWith('[00:00')))
+  ) {
     return { synced: timedLines.join('\n'), plain: plainLines.join('\n') };
   }
   if (plainLines.length > 0) {
     return { synced: null, plain: plainLines.join('\n') };
   }
   return { synced: null, plain: null };
+}
+
+/**
+ * Converts LyricsPlus v2 JSON (`lyrics: [{ time, duration, text, syllabus?: [...] }]`)
+ * into Enhanced LRC (when syllable timings exist) or standard Line LRC with break markers.
+ */
+export function convertLyricsPlusToEnhancedLrc(
+  lines: LyricsPlusLine[]
+): { lrc: string; wordSynced: boolean } | null {
+  const rows: Array<{
+    startMs: number;
+    endMs: number;
+    text: string;
+    syllables: Array<{ startMs: number; endMs: number; text: string }>;
+  }> = [];
+
+  for (const item of lines) {
+    const startMs = Number(item.time);
+    const durMs = Number(item.duration ?? 0);
+    if (!Number.isFinite(startMs) || startMs < 0) continue;
+
+    const syllables: Array<{ startMs: number; endMs: number; text: string }> = [];
+    if (Array.isArray(item.syllabus)) {
+      for (const syl of item.syllabus) {
+        const sStart = Number(syl.time);
+        const sDur = Number(syl.duration ?? 0);
+        const sText = syl.text ?? '';
+        if (Number.isFinite(sStart) && sText.length > 0) {
+          syllables.push({
+            startMs: sStart,
+            endMs: sStart + Math.max(40, Number.isFinite(sDur) ? sDur : 150),
+            text: sText,
+          });
+        }
+      }
+    }
+
+    const fullText = (
+      syllables.length > 0 ? syllables.map((s) => s.text).join('') : item.text ?? ''
+    ).trim();
+    if (!fullText || isLyricsCreditLine(fullText)) continue;
+
+    const lastSylEnd = syllables.length > 0 ? syllables[syllables.length - 1].endMs : startMs;
+    const endMs = Math.max(
+      startMs + (Number.isFinite(durMs) && durMs > 0 ? durMs : 1200),
+      lastSylEnd
+    );
+    rows.push({ startMs, endMs, text: fullText, syllables });
+  }
+
+  if (rows.length === 0) return null;
+  rows.sort((a, b) => a.startMs - b.startMs);
+
+  const wordSynced = rows.some((r) => r.syllables.length >= 2);
+  const out: string[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const lineTag = `[${formatLrcTimestamp(r.startMs)}]`;
+    if (wordSynced && r.syllables.length > 0) {
+      const body = r.syllables
+        .map((s) => `<${formatLrcTimestamp(s.startMs)}>${s.text}`)
+        .join('');
+      out.push(`${lineTag}${body}<${formatLrcTimestamp(r.endMs)}>`);
+    } else {
+      out.push(`${lineTag}${r.text}`);
+    }
+
+    const next = rows[i + 1];
+    if (next && next.startMs - r.endMs >= 5000) {
+      out.push(`[${formatLrcTimestamp(r.endMs)}]`);
+    }
+  }
+
+  return { lrc: out.join('\n'), wordSynced };
 }
 
 /**
@@ -229,7 +329,9 @@ export function convertTtmlToEnhancedLrc(
 
     while ((sm = spanRe.exec(cleanedInner)) !== null) {
       // Preserve intervening space between timed spans (e.g. English/Latin/Japanese spaces)
-      const gapText = decodeXmlEntities(cleanedInner.slice(lastIndex, sm.index).replace(/<[^>]+>/g, ''));
+      const gapText = decodeXmlEntities(
+        cleanedInner.slice(lastIndex, sm.index).replace(/<[^>]+>/g, '')
+      );
       if (gapText && words.length > 0 && /^\s+$/.test(gapText)) {
         words[words.length - 1].text += ' ';
       }

@@ -21,6 +21,14 @@ interface LyricsEditorModalProps {
 }
 
 const SOURCE_BADGES: Record<string, { label: string; className: string }> = {
+  lyricsplus: {
+    label: 'LYRICS+',
+    className: 'border-[#F59E0B]/45 bg-[#F59E0B]/12 text-[#F59E0B]',
+  },
+  simpmusic: {
+    label: 'SIMP',
+    className: 'border-[#2DD4BF]/45 bg-[#2DD4BF]/12 text-[#2DD4BF]',
+  },
   'netease-word': {
     label: 'NETEASE',
     className: 'border-[#FF455E]/40 bg-[#FF455E]/10 text-[#FF455E]',
@@ -28,6 +36,10 @@ const SOURCE_BADGES: Record<string, { label: string; className: string }> = {
   netease: {
     label: 'NETEASE',
     className: 'border-[#FF455E]/30 bg-[#FF455E]/10 text-[#FF455E]',
+  },
+  qqmusic: {
+    label: 'QQ',
+    className: 'border-[#34D399]/40 bg-[#34D399]/10 text-[#34D399]',
   },
   ytm: {
     label: 'YTM',
@@ -40,6 +52,10 @@ const SOURCE_BADGES: Record<string, { label: string; className: string }> = {
   kugou: {
     label: 'KUGOU',
     className: 'border-[#38BDF8]/35 bg-[#38BDF8]/10 text-[#38BDF8]',
+  },
+  lrclib: {
+    label: 'LRCLIB',
+    className: 'border-white/[0.14] bg-[#141417] text-[#9A9AA6]',
   },
   'lrclib-itunes': {
     label: 'iTUNES',
@@ -54,6 +70,23 @@ const SOURCE_BADGES: Record<string, { label: string; className: string }> = {
     className: 'border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]',
   },
 };
+
+function getFirstLyricSample(track: LrcLibTrack): { preview: string; lineCount: number } {
+  const raw = track.syncedLyrics || track.plainLyrics || '';
+  const cleanLines = raw
+    .split(/\r?\n/)
+    .map((l) =>
+      l
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/<[^>]*>/g, '')
+        .trim()
+    )
+    .filter((l) => l.length > 0);
+  return {
+    preview: cleanLines[0] ?? '',
+    lineCount: cleanLines.length,
+  };
+}
 
 function formatDuration(sec?: number): string {
   if (!sec || sec <= 0) return '--:--';
@@ -99,7 +132,7 @@ export const LyricsEditorModal: React.FC<LyricsEditorModalProps> = ({
         videoId,
         targetDuration: videoDuration,
       });
-      setResults(tracks.slice(0, 10));
+      setResults(tracks.slice(0, 15));
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'Gagal mencari lirik di database web.');
     } finally {
@@ -139,7 +172,7 @@ export const LyricsEditorModal: React.FC<LyricsEditorModalProps> = ({
   return (
     <OledModalShell
       title="Cari / Edit Lirik"
-      subtitle="NetEase Karaoke · YTM · KuGou · Unison · LRCLIB"
+      subtitle="Lyrics+ · Unison · SimpMusic · NetEase · QQ · YTM · KuGou · LRCLIB"
       icon={<FileText className="h-4 w-4" />}
       variant="spectrum"
       onClose={onClose}
@@ -225,14 +258,16 @@ export const LyricsEditorModal: React.FC<LyricsEditorModalProps> = ({
 
             {!hasSearched && (
               <p className="py-6 text-center text-xs text-[#9A9AA6]">
-                Cari otomatis di NetEase Karaoke (word-synced), YouTube Music, KuGou, Unison,
-                LRCLIB, dan iTunes — atau ubah judul ke huruf asli lalu tekan Cari.
+                Cari otomatis di 9 sumber: Lyrics+ (Apple/QQ/Musixmatch), Unison, SimpMusic,
+                NetEase, QQ Music, YouTube Music, KuGou, LRCLIB, dan iTunes. Kamu juga bisa tulis
+                format &ldquo;Artis - Judul&rdquo; langsung di kolom judul.
               </p>
             )}
             {hasSearched && !searching && results.length === 0 && (
               <div className="rounded-2xl border border-dashed border-white/[0.1] bg-[#1D1D22]/45 p-5 text-center">
                 <p className="text-xs font-medium text-[#F8F8FA]">
-                  Belum ketemu di NetEase, YTM, KuGou, Unison, maupun LRCLIB.
+                  Belum ketemu di 9 sumber lirik (Lyrics+, Unison, SimpMusic, NetEase, QQ, YTM,
+                  KuGou, LRCLIB).
                 </p>
                 <p className="mt-1 text-[11px] text-[#9A9AA6]">
                   Cari langsung di web lalu salin liriknya &amp; klik Tempel Clipboard:
@@ -279,59 +314,70 @@ export const LyricsEditorModal: React.FC<LyricsEditorModalProps> = ({
                 hasSync &&
                 Boolean(videoDuration && videoDuration > 0 && track.duration && Math.abs(track.duration - videoDuration) <= 3.5);
               const srcBadge = track.source ? SOURCE_BADGES[track.source] : undefined;
+              const sample = getFirstLyricSample(track);
               return (
                 <button
                   key={track.id}
                   type="button"
                   disabled={!hasSync && !hasPlain}
                   onClick={() => handlePickTrack(track)}
-                  className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#1D1D22]/80 px-4 py-3 text-left transition hover:border-[#22D3EE]/35 hover:bg-[#1D1D22] disabled:opacity-35"
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#1D1D22]/80 px-4 py-3 text-left transition hover:border-[#22D3EE]/35 hover:bg-[#1D1D22] disabled:opacity-35"
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold text-[#F8F8FA]">
                       {track.trackName}
                     </div>
                     <div className="truncate text-xs text-[#9A9AA6]">
                       {track.artistName}
                       {track.albumName ? ` · ${track.albumName}` : ''}
+                      {sample.lineCount > 0 ? ` · ${sample.lineCount} baris` : ''}
                     </div>
+                    {sample.preview && (
+                      <div className="hanzi-font mt-1 truncate text-[11px] text-[#5A5A66]">
+                        {sample.preview}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {isDurationMatch && (
-                      <span className="rounded-full border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-2 py-0.5 font-dotmatrix text-[10px] font-bold text-[#22D3EE]">
-                        COCOK
-                      </span>
-                    )}
-                    {srcBadge && (
-                      <span
-                        className={`hidden rounded-full border px-2 py-0.5 font-dotmatrix text-[9px] sm:inline-block ${srcBadge.className}`}
-                      >
-                        {srcBadge.label}
-                      </span>
-                    )}
-                    <span className="font-dotmatrix text-xs text-[#5A5A66]">
-                      {formatDuration(track.duration)}
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-dotmatrix text-[10px] font-bold ${
-                        isWord
-                          ? 'border-[#22D3EE]/45 bg-[#22D3EE]/15 text-[#22D3EE]'
-                          : hasSync
-                            ? 'border-[#34D399]/35 bg-[#34D399]/10 text-[#34D399]'
-                            : 'border-white/[0.08] bg-[#141417] text-[#9A9AA6]'
-                      }`}
-                    >
-                      {hasSync && (
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            isWord
-                              ? 'bg-[#22D3EE] shadow-[0_0_6px_#22D3EE]'
-                              : 'bg-[#34D399] shadow-[0_0_6px_#34D399]'
-                          }`}
-                        />
+                  <div className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-1.5">
+                    <div className="flex items-center gap-1">
+                      {isDurationMatch && (
+                        <span className="rounded-md border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-1.5 py-0.5 font-dotmatrix text-[9px] font-bold text-[#22D3EE]">
+                          COCOK
+                        </span>
                       )}
-                      {isWord ? 'WORD' : hasSync ? 'SYNCED' : 'PLAIN'}
-                    </span>
+                      {srcBadge && (
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 font-dotmatrix text-[9px] font-bold ${srcBadge.className}`}
+                        >
+                          {srcBadge.label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-dotmatrix text-xs text-[#5A5A66]">
+                        {formatDuration(track.duration)}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-dotmatrix text-[10px] font-bold ${
+                          isWord
+                            ? 'border-[#22D3EE]/45 bg-[#22D3EE]/15 text-[#22D3EE]'
+                            : hasSync
+                              ? 'border-[#34D399]/35 bg-[#34D399]/10 text-[#34D399]'
+                              : 'border-white/[0.08] bg-[#141417] text-[#9A9AA6]'
+                        }`}
+                      >
+                        {hasSync && (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              isWord
+                                ? 'bg-[#22D3EE] shadow-[0_0_6px_#22D3EE]'
+                                : 'bg-[#34D399] shadow-[0_0_6px_#34D399]'
+                            }`}
+                          />
+                        )}
+                        {isWord ? 'WORD' : hasSync ? 'SYNCED' : 'PLAIN'}
+                      </span>
+                    </div>
                   </div>
                 </button>
               );

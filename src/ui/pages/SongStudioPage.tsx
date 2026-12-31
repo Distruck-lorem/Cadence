@@ -742,8 +742,9 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
                   Lirik untuk lagu ini belum ditemukan otomatis.
                 </p>
                 <p className="mt-1 max-w-md text-xs text-[#9A9AA6]">
-                  Sudah dicoba di Unison, NetEase, YouTube Music, KuGou, dan LRCLIB. Kamu bisa
-                  cari manual, cari .LRC di web, atau tempel lirik yang sudah disalin:
+                  Sudah dicoba di Lyrics+, Unison, SimpMusic, NetEase, QQ Music, YouTube Music,
+                  KuGou, dan LRCLIB. Kamu bisa cari manual, cari .LRC di web, atau tempel lirik
+                  yang sudah disalin:
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   <button

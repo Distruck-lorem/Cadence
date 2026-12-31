@@ -30,6 +30,7 @@ import {
 } from '../lyrics/lrcParser';
 import {
   cleanNeteaseLrc,
+  convertLyricsPlusToEnhancedLrc,
   convertNeteaseYrcToEnhancedLrc,
   convertTtmlToEnhancedLrc,
   convertYtmTimedLyricsToLrc,
@@ -1225,5 +1226,79 @@ describe('M17: Playlist Shuffle & Repeat Queue', () => {
     expect(wrapped?.nextPos).toBe(0);
     expect(wrapped?.songIndex).not.toBe(3);
     expect([...(wrapped?.nextOrder ?? [])].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+  });
+});
+
+describe('M18: Expanded Multi-Source Lyrics (LyricsPlus, SimpMusic Credits, Slash Titles, Stub Penalty)', () => {
+  it('converts LyricsPlus syllable JSON to Enhanced LRC and strips enhanced credit lines', () => {
+    const conv = convertLyricsPlusToEnhancedLrc([
+      {
+        time: 1800,
+        duration: 3000,
+        text: '沈むように',
+        syllabus: [
+          { time: 1800, duration: 500, text: '沈' },
+          { time: 2300, duration: 500, text: 'む' },
+          { time: 2800, duration: 900, text: 'ように' },
+        ],
+      },
+      {
+        time: 12000,
+        duration: 2400,
+        text: '二人だけの空',
+        syllabus: [
+          { time: 12000, duration: 1200, text: '二人だけの' },
+          { time: 13200, duration: 1200, text: '空' },
+        ],
+      },
+    ]);
+    expect(conv?.wordSynced).toBe(true);
+    expect(conv?.lrc).toContain('[00:01.80]<00:01.80>沈<00:02.30>む<00:02.80>ように<00:04.80>');
+    expect(conv?.lrc).toContain('\n[00:04.80]\n[00:12.00]');
+
+    // Strips SimpMusic/KuGou enhanced credit lines and studio credits
+    const cleaned = cleanNeteaseLrc(
+      [
+        '[00:00.74] <00:00.74>距<00:01.14>离<00:01.38>-<00:01.68>郑<00:01.92>润<00:02.20>泽',
+        '[00:02.48] <00:02.48>作<00:02.85>词 : <00:03.29>郑润泽',
+        '[00:19.30]音频编辑：刘明@BestTownStudio',
+        '[00:28.77] <00:28.77>亲<00:29.33>爱<00:30.02>的',
+        '[00:35.00] <00:35.00>距<00:35.50>离',
+      ].join('\n')
+    );
+    expect(cleaned.synced).not.toContain('作');
+    expect(cleaned.synced).not.toContain('音频编辑');
+    expect(cleaned.synced).toContain('[00:28.77]<00:28.77>亲<00:29.33>爱<00:30.02>的');
+  });
+
+  it('cleans slash-separated Japanese titles and ranks full word-synced lyrics above 2-line stubs', () => {
+    const slashCleaned = cleanYouTubeTitleForLyrics('米津玄師 / Lemon ♪', 'Kenshi Yonezu Official YouTube Channel');
+    expect(slashCleaned.artist).toBe('米津玄師');
+    expect(slashCleaned.title).toBe('Lemon');
+
+    const fullLrc = Array.from({ length: 12 }, (_, i) => `[00:${String(10 + i * 3).padStart(2, '0')}.00]<00:${String(10 + i * 3).padStart(2, '0')}.00>Line ${i + 1}`).join('\n');
+    const ranked = rankLrcLibCandidates(
+      [
+        {
+          id: -1,
+          trackName: 'Lemon',
+          artistName: '米津玄師',
+          duration: 256,
+          syncedLyrics: '[00:05.00]stub 1\n[00:08.00]stub 2',
+          source: 'kugou',
+        },
+        {
+          id: -2,
+          trackName: 'Lemon',
+          artistName: '米津玄師',
+          duration: 256,
+          syncedLyrics: fullLrc,
+          source: 'lyricsplus',
+          wordSynced: true,
+        },
+      ],
+      { targetDuration: 256, expectedTitle: 'Lemon', expectedArtist: '米津玄師' }
+    );
+    expect(ranked[0].id).toBe(-2);
   });
 });
