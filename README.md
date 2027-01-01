@@ -9,10 +9,9 @@
     <a href="https://cadence-two-blond.vercel.app">
       <img src="https://img.shields.io/badge/Web%20App-Buka%20Sekarang-22D3EE?style=flat-square&logo=googlechrome&logoColor=08080A" alt="Buka Web App" />
     </a>
-    <a href="https://github.com/Distruck-lorem/Cadence/actions/workflows/build-apps.yml">
-      <img src="https://github.com/Distruck-lorem/Cadence/actions/workflows/build-apps.yml/badge.svg" alt="Build Status" />
+    <a href="https://github.com/Distruck-lorem/Cadence/releases/latest">
+      <img src="https://img.shields.io/github/v/release/Distruck-lorem/Cadence?style=flat-square&color=22D3EE&label=release" alt="Latest Release" />
     </a>
-    <img src="https://img.shields.io/badge/version-0.1.0-18181B?style=flat-square" alt="Version 0.1.0" />
     <img src="https://img.shields.io/badge/platform-Web%20%7C%20Windows%20%7C%20Android-18181B?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/bahasa-Mandarin%20%7C%20Jepang-18181B?style=flat-square" alt="Languages" />
   </p>
@@ -39,8 +38,8 @@ Cadence dapat digunakan langsung melalui browser maupun diinstal sebagai aplikas
 | Platform | Paket | Cara Instalasi |
 | :--- | :--- | :--- |
 | **Web / PWA** | Browser Desktop & Mobile | Buka [cadence-two-blond.vercel.app](https://cadence-two-blond.vercel.app), lalu pilih **Install App** atau **Add to Home Screen** |
-| **Windows** | Installer `.exe` / `.msi` (64-bit) | Unduh dari halaman [Releases](https://github.com/Distruck-lorem/Cadence/releases) atau artefak terbaru `Cadence-Windows-Installer` di [Actions](https://github.com/Distruck-lorem/Cadence/actions/workflows/build-apps.yml) |
-| **Android** | Paket `.apk` (`arm64`) | Unduh dari halaman [Releases](https://github.com/Distruck-lorem/Cadence/releases) atau artefak terbaru `Cadence-Android-APK` di [Actions](https://github.com/Distruck-lorem/Cadence/actions/workflows/build-apps.yml) |
+| **Windows** | Installer `.exe` / `.msi` (64-bit) | Unduh langsung di halaman [Releases Terbaru](https://github.com/Distruck-lorem/Cadence/releases/latest) |
+| **Android** | Paket `.apk` (`arm64`) | Unduh langsung di halaman [Releases Terbaru](https://github.com/Distruck-lorem/Cadence/releases/latest) |
 
 > **Catatan instalasi Android:** Setelah mengunduh file `.apk`, buka file tersebut dan aktifkan izin *Install unknown apps* jika diminta oleh sistem Android.
 
