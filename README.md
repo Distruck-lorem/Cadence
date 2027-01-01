@@ -83,7 +83,7 @@ Cadence berjalan secara **offline-first** tanpa perlu server pribadi. Semua lagu
 ### Akun Cloud, Backup & Notifikasi
 - Data lokal disimpan di IndexedDB (`Dexie`) dengan fitur **Export / Import JSON** di menu Pengaturan.
 - Login opsional dengan Email/Password atau **Google / YouTube** via **Neon Better Auth** untuk sinkronisasi lintas perangkat (*Last-Write-Wins*, *tombstone* hapus, dan gabungan streak harian).
-- Pengingat review harian opsional melalui Web Push dan Vercel Schedules (`api/push-cron.ts`).
+- Pengingat review harian opsional melalui Web Push.
 
 ---
 
@@ -153,71 +153,4 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
----
-
-<details>
-<summary><strong>Konfigurasi Environment Variables &amp; Deploy</strong></summary>
-
-Aplikasi tetap berjalan penuh secara lokal tanpa file `.env`. Variabel di bawah hanya diperlukan untuk mengaktifkan sinkronisasi cloud, impor playlist YouTube Data API v3, atau pengingat Web Push.
-
-Salin `.env.example` menjadi `.env`:
-
-| Variabel | Scope | Kegunaan |
-| :--- | :--- | :--- |
-| `VITE_NEON_AUTH_URL` | Client & CI Vars | Endpoint Neon Managed Better Auth |
-| `VITE_NEON_DATA_API_URL` | Client & CI Vars | Endpoint Neon Postgres REST Data API |
-| `VITE_GOOGLE_CLIENT_ID` | Client & CI Vars (Opsional) | OAuth Client ID untuk impor playlist via YouTube Data API v3 |
-| `VITE_VAPID_PUBLIC_KEY` | Client (Opsional) | Public key langganan Web Push |
-| `VAPID_PRIVATE_KEY` | Server Only (Vercel) | Private key pengiriman Web Push (jangan masuk ke bundle client) |
-| `VAPID_SUBJECT` | Server Only (Vercel) | Identitas pengirim Web Push (mis. `https://domain-anda.vercel.app`) |
-| `DATABASE_URL` | Server Only (Vercel) | Connection string Postgres untuk cron pengingat Web Push |
-
-**Deploy Web ke Vercel:**
-1. Import repository ke Vercel dengan preset **Vite**.
-2. Isi variabel environment di atas pada **Project Settings -> Environment Variables**.
-3. Daftarkan domain production Vercel (serta `http://tauri.localhost` dan `https://tauri.localhost` untuk aplikasi Tauri) di **Trusted Domains** pada dashboard Neon Auth.
-
-**Menyertakan Cloud Sync pada Build APK / EXE (GitHub Actions):**
-Tambahkan `VITE_NEON_AUTH_URL`, `VITE_NEON_DATA_API_URL`, dan `VITE_GOOGLE_CLIENT_ID` di **Settings -> Secrets and variables -> Actions -> Variables**, lalu jalankan ulang workflow **Build Cadence Apps**.
-
-</details>
-
-<details>
-<summary><strong>Struktur Proyek</strong></summary>
-
-```text
-├── .github/workflows/     # CI otomatis build Android APK & Windows EXE
-├── api/                   # Vercel Functions (multi-source lyrics proxy & Web Push cron)
-├── public/
-│   ├── data/              # Dataset kamus & dekomposisi lokal (zh/ja)
-│   └── icon.svg
-├── scripts/
-│   └── prepare-datasets.mjs
-├── src/
-│   ├── core/
-│   │   ├── audio/         # Web Audio Graph FFT & DSP analyzer
-│   │   ├── cloud/         # Neon Auth/Sync (LWW), Google & YouTube OAuth helper
-│   │   ├── deck-builder/  # Pembuat deck & balanced deck merger
-│   │   ├── language/      # Adapter Mandarin & Jepang, radikal Indonesia, Romaji
-│   │   ├── lyrics/        # Parser LRC, fetcher multi-sumber, kamus & gloss Indonesia
-│   │   ├── platform/      # Bridge deteksi & command native Tauri v2
-│   │   ├── player/        # Parser YouTube/YT Music, kontrol layout Studio
-│   │   ├── srs/           # Penjadwalan FSRS timer nyata & streak engine
-│   │   ├── storage/       # IndexedDB (Dexie)
-│   │   ├── tts/           # Web Speech API TTS
-│   │   └── __tests__/     # Unit test (Vitest)
-│   └── ui/
-│       ├── components/    # MiniPlayer, LyricLineRow, WordInspector, modals
-│       ├── hooks/         # YouTube player, audio FFT, drag-merge, back-button, Media Session
-│       └── pages/         # Home, Song Studio, Musik/Playlist, Decks, Flashcard
-└── src-tauri/             # Aplikasi native Rust Tauri v2 (Desktop & Android)
-    ├── capabilities/      # Izin runtime Tauri (default & desktop)
-    ├── icons/             # Ikon aplikasi multi-resolusi
-    ├── src/
-    │   ├── lib.rs         # Command Tauri (lyrics native, login YT, window controls)
-    │   ├── lyrics.rs      # Fetcher lirik paralel Rust + unit test
-    │   └── main.rs
-    └── tauri.conf.json
-```
-
-</details>
+> **Mode Offline & Konfigurasi Opsional:** Cadence berjalan penuh secara lokal tanpa file `.env`. Jika ingin mengaktifkan akun cloud atau notifikasi Web Push pada instance milik sendiri, salin `.env.example` menjadi `.env` dan isi kredensial pada environment server/CI (gunakan **Secrets** agar tidak muncul di log build).

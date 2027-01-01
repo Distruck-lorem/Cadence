@@ -1,11 +1,44 @@
+# Dependencies & build output
 node_modules/
 dist/
+coverage/
+.vite/
 *.tsbuildinfo
+
+# Environment & secret files
 .env
 .env.*
 !.env.example
+*.local
+*.secret
+secrets/
 .vercel/
+
+# Signing keys, certificates & credentials
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.sig
+keystore.properties
+key.properties
+google-services.json
+service-account*.json
+
+# Tauri & native build artifacts
 src-tauri/target/
 src-tauri/gen/
+release-artifacts/
+*.log
+
+# Internal planning docs & local agent/IDE files
+docs/superpowers/
+.claude/
+.cursor/
+.gemini/
+.agent/
+.idea/
 .DS_Store
 Thumbs.db
