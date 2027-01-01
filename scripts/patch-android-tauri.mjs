@@ -34,14 +34,54 @@ const pkgName = pkgMatch ? pkgMatch[1].trim() : 'com.cadence.app';
 
 const patchedMainActivity = `package ${pkgName}
 
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
+private class CadenceAndroidBridge(private val activity: AppCompatActivity) {
+  @JavascriptInterface
+  fun openExternalUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+      return false
+    }
+    return try {
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      activity.runOnUiThread {
+        try {
+          activity.startActivity(intent)
+        } catch (_: Exception) {
+        }
+      }
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+}
+
 class MainActivity : TauriActivity() {
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    try {
+      val cookies = CookieManager.getInstance()
+      cookies.setAcceptCookie(true)
+      cookies.setAcceptThirdPartyCookies(webView, true)
+    } catch (_: Exception) {
+    }
+    webView.addJavascriptInterface(CadenceAndroidBridge(this), "CadenceAndroid")
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 

@@ -58,7 +58,9 @@ async fn open_youtube_login(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = app;
+        return Err("mobile_external_required".to_string());
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Ok(())
 }
 

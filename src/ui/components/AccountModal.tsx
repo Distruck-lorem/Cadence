@@ -39,7 +39,13 @@ import {
   type YouTubeTrackCandidate,
   type YouTubeUserPlaylist,
 } from '../../core/cloud/youtubeAuth';
-import { isTauriRuntime, openNativeYouTubeLogin } from '../../core/platform/tauriBridge';
+import {
+  getNativePlatformInfo,
+  isAndroidNative,
+  isTauriRuntime,
+  openExternalUrlNative,
+  openNativeYouTubeLogin,
+} from '../../core/platform/tauriBridge';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from '../../core/srs/streakEngine';
 import {
   createAccount,
@@ -113,6 +119,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onClose,
 }) => {
   const isTauri = isTauriRuntime();
+  const [isNativeMobile, setIsNativeMobile] = useState<boolean>(() => isAndroidNative());
   const [sectionTab, setSectionTab] = useState<'cloud' | 'local'>('cloud');
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [authName, setAuthName] = useState('');
@@ -151,6 +158,19 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const localOnlyAccounts = accounts.filter((a) => !a.isCloud);
 
   useEffect(() => {
+    if (!isTauri) return;
+    let cancelled = false;
+    void getNativePlatformInfo().then((info) => {
+      if (!cancelled && info) {
+        setIsNativeMobile(Boolean(info.isMobile));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isTauri]);
+
+  useEffect(() => {
     setEditName(activeAccount.name);
     setEditAvatar(activeAccount.avatar);
     setEditAccent(activeAccount.accentColor || '#22D3EE');
@@ -187,13 +207,31 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
   const handleNativeYouTubeWindow = async () => {
     setErrorMsg(null);
-    const ok = await openNativeYouTubeLogin();
-    if (ok) {
+    setInfoMsg(null);
+    const result = await openNativeYouTubeLogin();
+    if (result === 'desktop_window') {
       setInfoMsg(
         'Jendela login YouTube dibuka. Masuk dengan akun Google/YouTube kamu agar pemutar memakai sesi YouTube milikmu.'
       );
+    } else if (result === 'android_external') {
+      setInfoMsg(
+        'YouTube Music dibuka di aplikasi/browser HP. Salin link lagu atau playlist lalu tempel di halaman Home Cadence.'
+      );
     } else {
-      setErrorMsg('Fitur jendela login YouTube native hanya tersedia di aplikasi Desktop/APK.');
+      setErrorMsg('Tidak dapat membuka YouTube Music secara otomatis di perangkat ini.');
+    }
+  };
+
+  const handleOpenWebForYouTubeOAuth = () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app');
+    if (opened) {
+      setInfoMsg(
+        'Cadence Web dibuka di browser Chrome. Hubungkan playlist YouTube di sana (Google membatasi OAuth popup di WebView Android), lalu data otomatis tersinkron ke APK lewat Akun Cloud.'
+      );
+    } else {
+      setErrorMsg('Gagal membuka browser eksternal. Buka https://cadence-two-blond.vercel.app secara manual di Chrome.');
     }
   };
 
@@ -1005,9 +1043,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   Integrasi Akun YouTube
                 </div>
                 <div className="text-[11px] text-[#9A9AA6]">
-                  {isTauri
-                    ? 'Login sesi YouTube Music (Premium/Bebas Iklan) & impor playlist pribadi'
-                    : 'Impor playlist pribadi & Lagu Disukai langsung dari YouTube'}
+                  {isNativeMobile
+                    ? 'Buka YouTube Music untuk salin link lagu/playlist, atau impor playlist pribadi lewat browser Chrome'
+                    : isTauri
+                      ? 'Login sesi YouTube Music (Premium/Bebas Iklan) & impor playlist pribadi'
+                      : 'Impor playlist pribadi & Lagu Disukai langsung dari YouTube'}
                 </div>
               </div>
             </div>
@@ -1027,11 +1067,20 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#FF455E]/40 bg-[#FF455E]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#FF455E]/25"
               >
                 <ExternalLink className="h-3.5 w-3.5 text-[#FF455E]" />
-                <span>Login Sesi YouTube Music</span>
+                <span>{isNativeMobile ? 'Buka YouTube Music' : 'Login Sesi YouTube Music'}</span>
               </button>
             )}
 
-            {ytSession ? (
+            {isNativeMobile ? (
+              <button
+                type="button"
+                onClick={handleOpenWebForYouTubeOAuth}
+                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#2B2B31] px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:border-[#FF455E]/45 hover:bg-[#383842]"
+              >
+                <Youtube className="h-3.5 w-3.5 text-[#FF455E]" />
+                <span>Impor Playlist via Chrome</span>
+              </button>
+            ) : ytSession ? (
               <>
                 <button
                   type="button"

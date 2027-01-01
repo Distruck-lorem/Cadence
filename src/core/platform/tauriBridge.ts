@@ -4,9 +4,14 @@ interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
+interface CadenceAndroidBridge {
+  openExternalUrl: (url: string) => boolean;
+}
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
+    CadenceAndroid?: CadenceAndroidBridge;
   }
 }
 
@@ -16,8 +21,40 @@ export interface NativePlatformInfo {
   appVersion: string;
 }
 
+export type NativeYouTubeLoginResult = 'desktop_window' | 'android_external' | 'failed';
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__?.invoke === 'function';
+}
+
+export function isAndroidNative(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.CadenceAndroid?.openExternalUrl === 'function') return true;
+  return isTauriRuntime() && /android/i.test(window.navigator?.userAgent ?? '');
+}
+
+export function openExternalUrlNative(url: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+
+  if (typeof window.CadenceAndroid?.openExternalUrl === 'function') {
+    try {
+      if (window.CadenceAndroid.openExternalUrl(trimmed)) {
+        return true;
+      }
+    } catch {
+      // fall through to window.open
+    }
+  }
+
+  try {
+    const opened = window.open(trimmed, '_blank', 'noopener,noreferrer');
+    if (opened) return true;
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 export async function invokeTauri<T = unknown>(
@@ -59,13 +96,21 @@ export async function fetchLyricsViaTauri(params: {
   }
 }
 
-export async function openNativeYouTubeLogin(): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
+export async function openNativeYouTubeLogin(): Promise<NativeYouTubeLoginResult> {
+  if (!isTauriRuntime()) return 'failed';
+
+  if (isAndroidNative()) {
+    return openExternalUrlNative('https://music.youtube.com') ? 'android_external' : 'failed';
+  }
+
   try {
     await invokeTauri('open_youtube_login');
-    return true;
+    return 'desktop_window';
   } catch {
-    return false;
+    if (openExternalUrlNative('https://music.youtube.com')) {
+      return 'android_external';
+    }
+    return 'failed';
   }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "cadence"
-version = "0.1.1"
+version = "0.1.2"
 description = "Cadence — Immersive Lyric Music Player & Language Learning Studio"
 authors = ["Cadence"]
 edition = "2021"
