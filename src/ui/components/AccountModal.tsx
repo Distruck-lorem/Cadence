@@ -32,9 +32,11 @@ import {
   fetchMyYouTubePlaylists,
   fetchYouTubePlaylistTracks,
   getSavedGoogleClientId,
+  readLastYouTubeSyncAt,
   readYouTubeOAuthSession,
   saveGoogleClientId,
   saveYouTubeOAuthSession,
+  type YouTubeLibrarySyncProgress,
   type YouTubeOAuthSession,
   type YouTubeTrackCandidate,
   type YouTubeUserPlaylist,
@@ -80,6 +82,10 @@ interface AccountModalProps {
   onManualSync: () => Promise<void>;
   onMigrateLocalToCloud: () => Promise<void>;
   onAccountChanged: () => Promise<void>;
+  ytSyncProgress?: YouTubeLibrarySyncProgress | null;
+  onSyncAllYouTubeLibrary?: (
+    session: YouTubeOAuthSession
+  ) => Promise<{ totalSongs: number; newSongs: number; playlistCount: number }>;
   onImportYouTubeTracks?: (playlistTitle: string, tracks: YouTubeTrackCandidate[]) => Promise<number>;
   onClose: () => void;
 }
@@ -115,6 +121,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onManualSync,
   onMigrateLocalToCloud,
   onAccountChanged,
+  ytSyncProgress,
+  onSyncAllYouTubeLibrary,
   onImportYouTubeTracks,
   onClose,
 }) => {
@@ -140,6 +148,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [ytPlaylists, setYtPlaylists] = useState<YouTubeUserPlaylist[]>([]);
   const [ytLoadingPlaylists, setYtLoadingPlaylists] = useState(false);
   const [ytImportingId, setYtImportingId] = useState<string | null>(null);
+  const [ytLastSyncedAt, setYtLastSyncedAt] = useState<number | null>(() => readLastYouTubeSyncAt());
 
   const [editName, setEditName] = useState(activeAccount.name);
   const [editAvatar, setEditAvatar] = useState(activeAccount.avatar);
@@ -225,13 +234,32 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const handleOpenWebForYouTubeOAuth = () => {
     setErrorMsg(null);
     setInfoMsg(null);
-    const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app');
+    const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app/?yt_sync=1');
     if (opened) {
       setInfoMsg(
-        'Cadence Web dibuka di browser Chrome. Hubungkan playlist YouTube di sana (Google membatasi OAuth popup di WebView Android), lalu data otomatis tersinkron ke APK lewat Akun Cloud.'
+        'Cadence Web dibuka di browser Chrome untuk login YouTube & otomatis mengambil semua Lagu Disukai + Playlist kamu. Setelah selesai, data langsung tersinkron ke APK lewat Akun Cloud.'
       );
     } else {
-      setErrorMsg('Gagal membuka browser eksternal. Buka https://cadence-two-blond.vercel.app secara manual di Chrome.');
+      setErrorMsg(
+        'Gagal membuka browser eksternal. Buka https://cadence-two-blond.vercel.app/?yt_sync=1 secara manual di Chrome.'
+      );
+    }
+  };
+
+  const handleTriggerFullYouTubeSync = async (session: YouTubeOAuthSession) => {
+    if (!onSyncAllYouTubeLibrary) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const summary = await onSyncAllYouTubeLibrary(session);
+      setYtLastSyncedAt(readLastYouTubeSyncAt());
+      setInfoMsg(
+        summary.totalSongs > 0
+          ? `Berhasil mengambil ${summary.totalSongs} lagu (${summary.newSongs} baru) dari ${summary.playlistCount} playlist YouTube Music!`
+          : 'Terhubung ke YouTube, namun tidak ada lagu yang ditemukan di playlist/Lagu Disukai.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyinkronkan lagu YouTube.');
     }
   };
 
@@ -267,10 +295,18 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       const sess = await connectYouTubeWithOAuth(cleanId);
       setYtSession(sess);
       setShowYtClientSetup(false);
-      setInfoMsg(
-        `Berhasil terhubung ke YouTube${sess.channel?.title ? ` (${sess.channel.title})` : ''}!`
-      );
-      await loadYouTubePlaylists(sess.accessToken);
+      if (onSyncAllYouTubeLibrary) {
+        setInfoMsg(
+          `Terhubung ke YouTube${sess.channel?.title ? ` (${sess.channel.title})` : ''}. Otomatis mengambil semua Lagu Disukai & Playlist...`
+        );
+        await handleTriggerFullYouTubeSync(sess);
+        void loadYouTubePlaylists(sess.accessToken);
+      } else {
+        setInfoMsg(
+          `Berhasil terhubung ke YouTube${sess.channel?.title ? ` (${sess.channel.title})` : ''}!`
+        );
+        await loadYouTubePlaylists(sess.accessToken);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghubungkan akun YouTube.');
     } finally {
@@ -1044,10 +1080,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </div>
                 <div className="text-[11px] text-[#9A9AA6]">
                   {isNativeMobile
-                    ? 'Buka YouTube Music untuk salin link lagu/playlist, atau impor playlist pribadi lewat browser Chrome'
-                    : isTauri
-                      ? 'Login sesi YouTube Music (Premium/Bebas Iklan) & impor playlist pribadi'
-                      : 'Impor playlist pribadi & Lagu Disukai langsung dari YouTube'}
+                    ? 'Login YouTube via Chrome untuk langsung ambil semua Lagu Disukai & Playlist ke Akun Cloud'
+                    : 'Login akun YouTube untuk langsung ambil semua Lagu Disukai & Playlist otomatis'}
                 </div>
               </div>
             </div>
@@ -1075,21 +1109,21 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               <button
                 type="button"
                 onClick={handleOpenWebForYouTubeOAuth}
-                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#2B2B31] px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:border-[#FF455E]/45 hover:bg-[#383842]"
+                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#22D3EE]/25"
               >
                 <Youtube className="h-3.5 w-3.5 text-[#FF455E]" />
-                <span>Impor Playlist via Chrome</span>
+                <span>Sync Semua Lagu YouTube</span>
               </button>
             ) : ytSession ? (
               <>
                 <button
                   type="button"
-                  disabled={ytLoadingPlaylists}
-                  onClick={() => void loadYouTubePlaylists(ytSession.accessToken)}
-                  className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#141417] px-3 py-2 text-xs font-medium text-[#F8F8FA] hover:bg-[#2B2B31]"
+                  disabled={Boolean(ytSyncProgress) || ytLoadingPlaylists}
+                  onClick={() => void handleTriggerFullYouTubeSync(ytSession)}
+                  className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#22D3EE]/25 disabled:opacity-50"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${ytLoadingPlaylists ? 'animate-spin' : ''}`} />
-                  <span>Muat Playlist</span>
+                  <RefreshCw className={`h-3.5 w-3.5 text-[#22D3EE] ${ytSyncProgress ? 'animate-spin' : ''}`} />
+                  <span>{ytSyncProgress ? 'Mengambil Semua Lagu...' : 'Sync Semua Lagu YouTube'}</span>
                 </button>
                 <button
                   type="button"
@@ -1103,19 +1137,41 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={ytConnecting}
+                disabled={ytConnecting || Boolean(ytSyncProgress)}
                 onClick={() => void handleConnectYouTubeApi()}
-                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#2B2B31] px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:border-[#FF455E]/45 hover:bg-[#383842] disabled:opacity-50"
+                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#22D3EE]/25 disabled:opacity-50"
               >
-                {ytConnecting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FF455E]" />
+                {ytConnecting || ytSyncProgress ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#22D3EE]" />
                 ) : (
                   <Youtube className="h-3.5 w-3.5 text-[#FF455E]" />
                 )}
-                <span>Hubungkan Playlist YouTube</span>
+                <span>Login YouTube &amp; Ambil Semua Lagu</span>
               </button>
             )}
           </div>
+
+          {ytSyncProgress && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#22D3EE]/30 bg-[#141417] px-3 py-2 text-[11px] text-[#E4E4EA]">
+              <span className="inline-flex min-w-0 items-center gap-2 truncate">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#22D3EE]" />
+                <span className="truncate">
+                  {ytSyncProgress.playlistTotal > 0
+                    ? `Playlist ${ytSyncProgress.playlistIndex}/${ytSyncProgress.playlistTotal}: ${ytSyncProgress.currentPlaylistTitle}`
+                    : ytSyncProgress.currentPlaylistTitle || 'Memuat pustaka YouTube...'}
+                </span>
+              </span>
+              <span className="shrink-0 font-dotmatrix text-[10px] font-bold text-[#22D3EE]">
+                {ytSyncProgress.totalTracksFound} LAGU
+              </span>
+            </div>
+          )}
+
+          {!ytSyncProgress && ytLastSyncedAt && (
+            <div className="text-[10px] text-[#9A9AA6]">
+              Terakhir sinkron YouTube: {formatSyncTime(ytLastSyncedAt)}
+            </div>
+          )}
 
           {showYtClientSetup && !ytSession && (
             <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#141417] p-3 text-[11px] text-[#9A9AA6]">

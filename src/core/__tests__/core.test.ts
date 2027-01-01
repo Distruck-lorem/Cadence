@@ -61,6 +61,9 @@ import {
   getSongArtworkUrl,
 } from '../player/studioLayout';
 import {
+  buildYouTubeOAuthRedirectUrl,
+  mergeSyncedPlaylistSongIds,
+  parseYouTubeOAuthHashFragment,
   parseYouTubePlaylistItemsResponse,
   parseYouTubePlaylistsResponse,
 } from '../cloud/youtubeAuth';
@@ -1614,5 +1617,32 @@ describe('M22: YouTube Data API v3 Playlist & Track Parsers', () => {
         thumbnailUrl: 'https://img/1.jpg',
       },
     ]);
+  });
+
+  it('builds OAuth redirect URL, parses access_token hash fragment, and merges synced playlist songIds without duplicates', () => {
+    const url = buildYouTubeOAuthRedirectUrl('my-client.apps.googleusercontent.com', 'https://cadence-two-blond.vercel.app/');
+    expect(url).toContain('client_id=my-client.apps.googleusercontent.com');
+    expect(url).toContain('response_type=token');
+    expect(url).toContain('youtube.readonly');
+    expect(url).toContain('state=cadence_yt_sync');
+
+    expect(
+      parseYouTubeOAuthHashFragment('#access_token=tok_abc&expires_in=3599&state=cadence_yt_sync')
+    ).toEqual({
+      accessToken: 'tok_abc',
+      expiresIn: 3599,
+    });
+    expect(
+      parseYouTubeOAuthHashFragment('#error=access_denied&state=cadence_yt_sync')
+    ).toEqual({
+      error: 'access_denied',
+    });
+    expect(
+      parseYouTubeOAuthHashFragment('#access_token=tok_abc&state=wrong_state')
+    ).toBeNull();
+
+    expect(
+      mergeSyncedPlaylistSongIds(['song_a', 'song_old'], ['song_new', 'song_a', 'song_new'])
+    ).toEqual(['song_new', 'song_a', 'song_old']);
   });
 });

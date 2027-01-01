@@ -25,6 +25,16 @@ import {
   type CloudUser,
 } from './core/cloud/neonClient';
 import { cloudAccountIdForUser, readSyncMeta } from './core/cloud/syncMeta';
+import {
+  consumeYouTubeOAuthRedirectFromWindow,
+  fetchAllYouTubeLibrary,
+  mergeSyncedPlaylistSongIds,
+  readYouTubeOAuthSession,
+  saveLastYouTubeSyncAt,
+  type YouTubeLibrarySyncProgress,
+  type YouTubeOAuthSession,
+  type YouTubeTrackCandidate,
+} from './core/cloud/youtubeAuth';
 import { getLanguageAdapter } from './core/language/registry';
 import { findBestLyrics } from './core/lyrics/lrclib';
 import { detectLyricLanguage, parseLyrics, retokenizeLines } from './core/lyrics/lrcParser';
@@ -199,6 +209,12 @@ export function App() {
   const [flashcardPlayerExpanded, setFlashcardPlayerExpanded] = useState(false);
   const [studioMediaMode, setStudioMediaMode] = useState<'song' | 'video'>('song');
   const [studioAnchorRect, setStudioAnchorRect] = useState<VideoAnchorRect | null>(null);
+  const [ytSyncProgress, setYtSyncProgress] = useState<YouTubeLibrarySyncProgress | null>(null);
+  const [ytSyncBanner, setYtSyncBanner] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const ytSyncInFlightRef = useRef(false);
   const wasPlayingRef = useRef(false);
   const [splashState, setSplashState] = useState<'visible' | 'exiting' | 'done'>('visible');
 
@@ -251,7 +267,7 @@ export function App() {
     const [allAccounts, recentSongs, allDecks, allCards, allPlaylists, loadedSettings, logs] =
       await Promise.all([
         listAccounts(),
-        listRecentSongs(200, currentAcc.id),
+        listRecentSongs(500, currentAcc.id),
         listDecks(currentAcc.id),
         listAllCards(currentAcc.id),
         listPlaylists(currentAcc.id),
@@ -715,6 +731,172 @@ export function App() {
     goToRoute('playlists');
   };
 
+  const handleSyncAllYouTubeLibrary = useCallback(
+    async (
+      session: YouTubeOAuthSession
+    ): Promise<{ totalSongs: number; newSongs: number; playlistCount: number }> => {
+      if (ytSyncInFlightRef.current) {
+        return { totalSongs: 0, newSongs: 0, playlistCount: 0 };
+      }
+      ytSyncInFlightRef.current = true;
+      setYtSyncBanner(null);
+      try {
+        const result = await fetchAllYouTubeLibrary(session.accessToken, (progress) => {
+          setYtSyncProgress(progress);
+        });
+
+        const currentSongs = await listRecentSongs(1000);
+        const currentPlaylists = await listPlaylists();
+        const playlistsByTitle = new Map<string, Playlist>();
+        for (const pl of currentPlaylists) {
+          playlistsByTitle.set(pl.name.trim().toLowerCase(), pl);
+        }
+
+        let newSongs = 0;
+        let syncedPlaylists = 0;
+        const touchedSongIds = new Set<string>();
+        const now = Date.now();
+        let focusPlaylistId: string | null = null;
+
+        for (const batch of result.playlists) {
+          const batchSongIds: string[] = [];
+          for (const tr of batch.tracks) {
+            const existing =
+              (await getSongByVideoId(tr.videoId)) ??
+              findMatchingExistingSong(currentSongs, {
+                videoId: tr.videoId,
+                title: tr.title,
+                artist: tr.artist,
+              });
+
+            if (existing) {
+              if (batch.isLikedMusic && !existing.isFavorite) {
+                const favSong: Song = { ...existing, isFavorite: true };
+                await saveSong(favSong);
+                const idx = currentSongs.findIndex((s) => s.id === existing.id);
+                if (idx >= 0) currentSongs[idx] = favSong;
+              }
+              if (!batchSongIds.includes(existing.id)) batchSongIds.push(existing.id);
+              touchedSongIds.add(existing.id);
+              continue;
+            }
+
+            const song: Song = {
+              id: `song_${tr.videoId}`,
+              videoId: tr.videoId,
+              title: tr.title,
+              artist: tr.artist,
+              thumbnailUrl: tr.thumbnailUrl,
+              language: detectLyricLanguage('', tr.title),
+              syncLevel: 'unsynced',
+              rawLyrics: '',
+              lines: [],
+              isFavorite: batch.isLikedMusic ? true : undefined,
+              createdAt: now,
+              lastOpenedAt: now,
+            };
+            await saveSong(song);
+            currentSongs.push(song);
+            newSongs += 1;
+            if (!batchSongIds.includes(song.id)) batchSongIds.push(song.id);
+            touchedSongIds.add(song.id);
+          }
+
+          if (batchSongIds.length === 0) continue;
+
+          const titleKey = batch.title.trim().toLowerCase();
+          const existingPl = playlistsByTitle.get(titleKey);
+          if (existingPl) {
+            const updatedPl: Playlist = {
+              ...existingPl,
+              songIds: mergeSyncedPlaylistSongIds(existingPl.songIds, batchSongIds),
+              updatedAt: Date.now(),
+            };
+            await savePlaylist(updatedPl);
+            playlistsByTitle.set(titleKey, updatedPl);
+            if (!focusPlaylistId) focusPlaylistId = updatedPl.id;
+          } else {
+            const created = await createPlaylist(batch.title);
+            const updatedPl: Playlist = {
+              ...created,
+              songIds: batchSongIds,
+              updatedAt: Date.now(),
+            };
+            await savePlaylist(updatedPl);
+            playlistsByTitle.set(titleKey, updatedPl);
+            if (!focusPlaylistId) focusPlaylistId = updatedPl.id;
+          }
+          syncedPlaylists += 1;
+        }
+
+        saveLastYouTubeSyncAt(Date.now());
+        if (focusPlaylistId) {
+          setImportedPlaylistFocusId(focusPlaylistId);
+        }
+        await reloadAllData();
+        if (cloudUserRef.current && isNeonConfigured) {
+          void runCloudSync();
+        }
+
+        const totalSongs = touchedSongIds.size;
+        setYtSyncBanner({
+          kind: 'success',
+          text:
+            totalSongs > 0
+              ? `Sinkron YouTube selesai: ${totalSongs} lagu (${newSongs} baru) dari ${syncedPlaylists} playlist langsung masuk ke Musik!`
+              : 'Akun YouTube terhubung, namun tidak ditemukan lagu publik/disukai untuk diimpor.',
+        });
+        if (totalSongs > 0) {
+          goToRoute('playlists');
+        }
+        return { totalSongs, newSongs, playlistCount: syncedPlaylists };
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Gagal menyinkronkan pustaka lagu YouTube.';
+        setYtSyncBanner({ kind: 'error', text: msg });
+        throw err;
+      } finally {
+        setYtSyncProgress(null);
+        ytSyncInFlightRef.current = false;
+      }
+    },
+    [reloadAllData, runCloudSync, goToRoute]
+  );
+
+  // Handle Google YouTube OAuth redirect return (#access_token=...) & ?yt_sync=1 launch from Android APK
+  const handledYtRedirectRef = useRef(false);
+  useEffect(() => {
+    if (handledYtRedirectRef.current) return;
+    handledYtRedirectRef.current = true;
+
+    const params = new URLSearchParams(window.location.search);
+    const wantsYtSync = params.get('yt_sync') === '1';
+    if (wantsYtSync) {
+      params.delete('yt_sync');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+
+    void consumeYouTubeOAuthRedirectFromWindow().then((res) => {
+      if (res?.session) {
+        void handleSyncAllYouTubeLibrary(res.session).catch(() => {});
+        return;
+      }
+      if (res?.error) {
+        setYtSyncBanner({ kind: 'error', text: `Login YouTube dibatalkan: ${res.error}` });
+        return;
+      }
+      if (wantsYtSync) {
+        const existingSession = readYouTubeOAuthSession();
+        if (existingSession) {
+          void handleSyncAllYouTubeLibrary(existingSession).catch(() => {});
+        } else {
+          setShowAccountModal(true);
+        }
+      }
+    });
+  }, [handleSyncAllYouTubeLibrary]);
+
   const handleOpenSong = async (song: Song) => {
     const lang =
       song.language === 'ja' || detectLyricLanguage(song.rawLyrics, song.title) === 'ja'
@@ -734,6 +916,43 @@ export function App() {
     goToRoute('studio');
     await reloadAllData();
     void ensureSongTranslated(updated);
+
+    // For YouTube-synced songs without lyrics yet, immediately auto-fetch lyrics on open (like YT Music / Aeri)
+    if (
+      !updated.videoId.startsWith('demo_') &&
+      !updated.customLyrics &&
+      updated.lines.length === 0 &&
+      !updated.rawLyrics
+    ) {
+      const targetId = updated.id;
+      void findBestLyrics(updated.title, updated.artist, updated.sourceDuration, updated.videoId).then(
+        async ({ bestMatch }) => {
+          const rawLrc = bestMatch?.syncedLyrics || bestMatch?.plainLyrics || '';
+          if (!rawLrc) return;
+          const detectedLang =
+            updated.language === 'ja' || detectLyricLanguage(rawLrc, updated.title) === 'ja'
+              ? 'ja'
+              : 'zh';
+          await ensureDictReady(detectedLang);
+          const parsed = parseLyrics(rawLrc, (t) =>
+            getLanguageAdapter(detectedLang).tokenize(t)
+          );
+          if (parsed.lines.length === 0) return;
+          const enriched: Song = {
+            ...updated,
+            language: detectedLang,
+            syncLevel: parsed.syncLevel,
+            sourceDuration: bestMatch?.duration ?? updated.sourceDuration,
+            rawLyrics: rawLrc,
+            lines: parsed.lines,
+          };
+          await saveSong(enriched);
+          setActiveSong((curr) => (curr?.id === targetId ? enriched : curr));
+          await reloadAllData();
+          void ensureSongTranslated(enriched);
+        }
+      );
+    }
   };
 
   const handleNavigateHome = () => {
@@ -1492,6 +1711,47 @@ export function App() {
           </div>
         )}
 
+        {ytSyncProgress && route !== 'studio' && (
+          <div className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-2xl border border-[#FF455E]/35 bg-[#141417] px-4 py-2.5 text-xs text-[#F8F8FA]">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#FF455E]" />
+              <div className="min-w-0 truncate">
+                <span className="font-semibold">Sinkron YouTube Music: </span>
+                <span className="text-[#9A9AA6]">
+                  {ytSyncProgress.playlistTotal > 0
+                    ? `(${ytSyncProgress.playlistIndex}/${ytSyncProgress.playlistTotal}) ${ytSyncProgress.currentPlaylistTitle ?? ''}`
+                    : ytSyncProgress.currentPlaylistTitle || 'Memuat...'}
+                </span>
+              </div>
+            </div>
+            {ytSyncProgress.totalTracksFound > 0 && (
+              <span className="shrink-0 rounded-full bg-[#22D3EE]/15 px-2.5 py-0.5 font-dotmatrix text-[10px] font-bold text-[#22D3EE]">
+                {ytSyncProgress.totalTracksFound} LAGU
+              </span>
+            )}
+          </div>
+        )}
+
+        {!ytSyncProgress && ytSyncBanner && route !== 'studio' && (
+          <div
+            className={`mb-3 flex shrink-0 items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs ${
+              ytSyncBanner.kind === 'success'
+                ? 'border-[#34D399]/35 bg-[#34D399]/10 text-[#D1FAE5]'
+                : 'border-[#FF455E]/35 bg-[#FF455E]/10 text-[#FFE4E6]'
+            }`}
+          >
+            <span>{ytSyncBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setYtSyncBanner(null)}
+              aria-label="Tutup pemberitahuan"
+              className="shrink-0 cursor-pointer rounded-full p-1 opacity-75 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Persistent non-contents MiniPlayer wrapper so Android Chrome never blacks out the iframe across routes or Song/Video toggles */}
         <div
           className={
@@ -1598,6 +1858,16 @@ export function App() {
               onChanged={async () => {
                 await reloadAllData();
                 scheduleCloudSync();
+              }}
+              ytSyncing={Boolean(ytSyncProgress)}
+              onSyncYouTubeLibrary={() => {
+                const sess = readYouTubeOAuthSession();
+                if (sess) {
+                  void handleSyncAllYouTubeLibrary(sess).catch(() => {});
+                } else {
+                  void refreshLocalGuestCount();
+                  setShowAccountModal(true);
+                }
               }}
             />
           )}
@@ -1831,7 +2101,9 @@ export function App() {
           onManualSync={() => runCloudSync()}
           onMigrateLocalToCloud={handleMigrateLocalToCloud}
           onAccountChanged={handleAccountChanged}
-          onImportYouTubeTracks={async (playlistTitle, tracks) => {
+          ytSyncProgress={ytSyncProgress}
+          onSyncAllYouTubeLibrary={handleSyncAllYouTubeLibrary}
+          onImportYouTubeTracks={async (playlistTitle: string, tracks: YouTubeTrackCandidate[]) => {
             const currentSongs = await listRecentSongs(500);
             const songIds: string[] = [];
             const now = Date.now();

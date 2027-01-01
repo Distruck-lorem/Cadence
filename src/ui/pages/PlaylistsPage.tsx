@@ -12,6 +12,7 @@ import {
   Star,
   Trash2,
   X,
+  Youtube,
 } from 'lucide-react';
 import {
   createPlaylist,
@@ -38,6 +39,8 @@ interface PlaylistsPageProps {
   onDeleteSong: (songId: string) => Promise<void>;
   onDeduplicateSongs: () => Promise<DeduplicateSongsResult>;
   onChanged: () => Promise<void>;
+  ytSyncing?: boolean;
+  onSyncYouTubeLibrary?: () => void;
 }
 
 export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
@@ -51,6 +54,8 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
   onDeleteSong,
   onDeduplicateSongs,
   onChanged,
+  ytSyncing = false,
+  onSyncYouTubeLibrary,
 }) => {
   const [activeTab, setActiveTab] = useState<MusicPageTab>(
     initialSelectedId ? 'playlists' : 'songs'
@@ -502,31 +507,48 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
                 </p>
               </div>
 
-              {(activeTab === 'songs' ? songs.length : favoriteSongs.length) > 4 && (
-                <div className="relative w-full sm:w-64">
-                  <Search
-                    className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9A9AA6]"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Cari judul atau artis..."
+              <div className="flex flex-wrap items-center gap-2">
+                {onSyncYouTubeLibrary && activeTab === 'songs' && (
+                  <button
+                    type="button"
+                    disabled={ytSyncing}
+                    onClick={onSyncYouTubeLibrary}
+                    className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl border border-[#FF455E]/40 bg-[#FF455E]/12 px-3 py-1.5 text-xs font-semibold text-[#F8F8FA] transition hover:bg-[#FF455E]/22 disabled:opacity-50"
+                  >
+                    {ytSyncing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FF455E]" />
+                    ) : (
+                      <Youtube className="h-3.5 w-3.5 text-[#FF455E]" />
+                    )}
+                    <span>{ytSyncing ? 'Sync YouTube...' : 'Sync YouTube'}</span>
+                  </button>
+                )}
+                {(activeTab === 'songs' ? songs.length : favoriteSongs.length) > 4 && (
+                  <div className="relative w-full sm:w-64">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9A9AA6]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Cari judul atau artis..."
                     className="w-full rounded-lg border border-white/[0.14] bg-[#1D1D22] py-2 pl-9 pr-8 text-xs text-[#F8F8FA] placeholder-[#5A5A66] focus:border-[#22D3EE] focus:outline-none"
                   />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Hapus pencarian"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer p-1 text-[#9A9AA6] hover:text-[#F8F8FA]"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          aria-label="Hapus pencarian"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer p-1 text-[#9A9AA6] hover:text-[#F8F8FA]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   )}
-                </div>
-              )}
+              </div>
             </div>
 
             {visibleSongs.length === 0 ? (

@@ -1,8 +1,11 @@
 const YOUTUBE_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
+const GOOGLE_OAUTH_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 const CLIENT_ID_STORAGE_KEY = 'cadence_google_yt_client_id';
 const SESSION_STORAGE_KEY = 'cadence_yt_oauth_session_v1';
+const LAST_SYNC_STORAGE_KEY = 'cadence_yt_last_sync_at';
+const OAUTH_REDIRECT_STATE = 'cadence_yt_sync';
 
 export interface YouTubeChannelProfile {
   id: string;
@@ -28,6 +31,26 @@ export interface YouTubeTrackCandidate {
   title: string;
   artist: string;
   thumbnailUrl?: string;
+}
+
+export interface YouTubeSyncedPlaylistBatch {
+  id: string;
+  title: string;
+  isLikedMusic: boolean;
+  tracks: YouTubeTrackCandidate[];
+}
+
+export interface YouTubeLibrarySyncProgress {
+  stage: 'playlists' | 'tracks' | 'saving' | 'done';
+  currentPlaylistTitle?: string;
+  playlistIndex: number;
+  playlistTotal: number;
+  totalTracksFound: number;
+}
+
+export interface YouTubeFullLibraryResult {
+  playlists: YouTubeSyncedPlaylistBatch[];
+  totalUniqueTracks: number;
 }
 
 interface GoogleTokenClient {
@@ -75,6 +98,18 @@ export function saveGoogleClientId(clientId: string): void {
   }
 }
 
+export function readLastYouTubeSyncAt(): number | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  const raw = window.localStorage.getItem(LAST_SYNC_STORAGE_KEY);
+  const num = raw ? Number(raw) : NaN;
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+export function saveLastYouTubeSyncAt(ts: number): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  window.localStorage.setItem(LAST_SYNC_STORAGE_KEY, String(ts));
+}
+
 export function readYouTubeOAuthSession(): YouTubeOAuthSession | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
@@ -98,6 +133,69 @@ export function saveYouTubeOAuthSession(session: YouTubeOAuthSession | null): vo
   } else {
     window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
   }
+}
+
+export function buildYouTubeOAuthRedirectUrl(clientId: string, redirectUri: string): string {
+  const params = new URLSearchParams({
+    client_id: clientId.trim(),
+    redirect_uri: redirectUri,
+    response_type: 'token',
+    scope: YOUTUBE_SCOPE,
+    include_granted_scopes: 'true',
+    prompt: 'consent',
+    state: OAUTH_REDIRECT_STATE,
+  });
+  return `${GOOGLE_OAUTH_AUTH_ENDPOINT}?${params.toString()}`;
+}
+
+export function parseYouTubeOAuthHashFragment(
+  hash: string
+): { accessToken: string; expiresIn: number } | { error: string } | null {
+  const clean = hash.replace(/^#/, '').trim();
+  if (!clean) return null;
+  const params = new URLSearchParams(clean);
+  if (params.get('state') !== OAUTH_REDIRECT_STATE) return null;
+
+  const err = params.get('error');
+  if (err) {
+    return { error: params.get('error_description') || err };
+  }
+  const accessToken = params.get('access_token')?.trim() ?? '';
+  if (!accessToken) return null;
+  const expiresIn = Math.max(60, Number(params.get('expires_in') ?? 3500) || 3500);
+  return { accessToken, expiresIn };
+}
+
+export function startYouTubeOAuthRedirect(clientId: string): void {
+  if (typeof window === 'undefined') return;
+  const redirectUri = `${window.location.origin}${window.location.pathname}`;
+  window.location.assign(buildYouTubeOAuthRedirectUrl(clientId, redirectUri));
+}
+
+export async function consumeYouTubeOAuthRedirectFromWindow(): Promise<{
+  session?: YouTubeOAuthSession;
+  error?: string;
+} | null> {
+  if (typeof window === 'undefined' || !window.location.hash) return null;
+  const parsed = parseYouTubeOAuthHashFragment(window.location.hash);
+  if (!parsed) return null;
+
+  // Strip OAuth token hash from URL immediately for security and clean history
+  const cleanUrl = `${window.location.pathname}${window.location.search}`;
+  window.history.replaceState(window.history.state, '', cleanUrl);
+
+  if ('error' in parsed) {
+    return { error: parsed.error };
+  }
+
+  const channel = await fetchMyYouTubeChannel(parsed.accessToken).catch(() => null);
+  const session: YouTubeOAuthSession = {
+    accessToken: parsed.accessToken,
+    expiresAt: Date.now() + Math.max(60, parsed.expiresIn - 60) * 1000,
+    channel,
+  };
+  saveYouTubeOAuthSession(session);
+  return { session };
 }
 
 let gisLoadPromise: Promise<void> | null = null;
@@ -140,11 +238,22 @@ export async function connectYouTubeWithOAuth(clientId: string): Promise<YouTube
   if (!cleanId) {
     throw new Error('Google OAuth Client ID belum diisi.');
   }
+
+  // On mobile web browsers, full-page OAuth redirect avoids popup blocking cleanly
+  const isMobileBrowser =
+    typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (isMobileBrowser) {
+    startYouTubeOAuthRedirect(cleanId);
+    // Page is navigating away; return a never-resolving promise until redirect completes
+    return new Promise<YouTubeOAuthSession>(() => {});
+  }
+
   await ensureGoogleIdentityScript();
 
   const oauth2 = window.google?.accounts?.oauth2;
   if (!oauth2) {
-    throw new Error('Google OAuth SDK tidak siap di browser ini.');
+    startYouTubeOAuthRedirect(cleanId);
+    return new Promise<YouTubeOAuthSession>(() => {});
   }
 
   const tokenResult = await new Promise<{ accessToken: string; expiresIn: number }>(
@@ -165,6 +274,10 @@ export async function connectYouTubeWithOAuth(clientId: string): Promise<YouTube
           });
         },
         error_callback: (err) => {
+          if (err?.type === 'popup_failed_to_open') {
+            startYouTubeOAuthRedirect(cleanId);
+            return;
+          }
           reject(new Error(err?.message || 'Popup login YouTube ditutup atau diblokir.'));
         },
       });
@@ -182,6 +295,25 @@ export async function connectYouTubeWithOAuth(clientId: string): Promise<YouTube
   return session;
 }
 
+export function mergeSyncedPlaylistSongIds(
+  existingIds: string[],
+  incomingIds: string[]
+): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const id of incomingIds) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    merged.push(id);
+  }
+  for (const id of existingIds) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    merged.push(id);
+  }
+  return merged;
+}
+
 export function parseYouTubePlaylistsResponse(raw: unknown): YouTubeUserPlaylist[] {
   const items =
     raw && typeof raw === 'object' && 'items' in raw && Array.isArray((raw as { items: unknown[] }).items)
@@ -191,7 +323,7 @@ export function parseYouTubePlaylistsResponse(raw: unknown): YouTubeUserPlaylist
   const result: YouTubeUserPlaylist[] = [
     {
       id: 'LL',
-      title: 'Lagu & Video Disukai (Liked)',
+      title: 'Liked Music (YouTube)',
       itemCount: 0,
     },
   ];
@@ -301,33 +433,160 @@ export async function fetchMyYouTubeChannel(
 }
 
 export async function fetchMyYouTubePlaylists(
-  accessToken: string
+  accessToken: string,
+  maxPlaylists = 50
 ): Promise<YouTubeUserPlaylist[]> {
-  const res = await fetch(
-    `${YOUTUBE_API_BASE}/playlists?part=snippet,contentDetails&mine=true&maxResults=50`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
-  if (!res.ok) {
-    throw new Error(`Gagal memuat playlist YouTube (${res.status}).`);
+  const collected: YouTubeUserPlaylist[] = [
+    {
+      id: 'LL',
+      title: 'Liked Music (YouTube)',
+      itemCount: 0,
+    },
+  ];
+  const seen = new Set<string>(['LL']);
+  let pageToken = '';
+
+  for (let page = 0; page < 3; page += 1) {
+    const url =
+      `${YOUTUBE_API_BASE}/playlists?part=snippet,contentDetails&mine=true&maxResults=50` +
+      (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) {
+      if (res.status === 401) {
+        saveYouTubeOAuthSession(null);
+        throw new Error('Sesi YouTube sudah kedaluwarsa. Silakan hubungkan ulang.');
+      }
+      throw new Error(`Gagal memuat playlist YouTube (${res.status}).`);
+    }
+    const data = (await res.json()) as { nextPageToken?: string };
+    const parsed = parseYouTubePlaylistsResponse(data);
+    for (const pl of parsed) {
+      if (seen.has(pl.id)) continue;
+      seen.add(pl.id);
+      collected.push(pl);
+      if (collected.length >= maxPlaylists + 1) break;
+    }
+    if (!data.nextPageToken || collected.length >= maxPlaylists + 1) break;
+    pageToken = data.nextPageToken;
   }
-  const data = await res.json();
-  return parseYouTubePlaylistsResponse(data);
+
+  return collected;
 }
 
 export async function fetchYouTubePlaylistTracks(
   accessToken: string,
   playlistId: string,
-  maxItems = 50
+  maxItems = 150
 ): Promise<YouTubeTrackCandidate[]> {
-  const res = await fetch(
-    `${YOUTUBE_API_BASE}/playlistItems?part=snippet&playlistId=${encodeURIComponent(
-      playlistId
-    )}&maxResults=${Math.min(50, maxItems)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
-  if (!res.ok) {
-    throw new Error(`Gagal mengambil isi playlist YouTube (${res.status}).`);
+  const allTracks: YouTubeTrackCandidate[] = [];
+  const seen = new Set<string>();
+  let pageToken = '';
+  const maxPages = Math.max(1, Math.ceil(maxItems / 50));
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const remaining = maxItems - allTracks.length;
+    if (remaining <= 0) break;
+    const perPage = Math.min(50, remaining);
+    const url =
+      `${YOUTUBE_API_BASE}/playlistItems?part=snippet&playlistId=${encodeURIComponent(
+        playlistId
+      )}&maxResults=${perPage}` +
+      (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 403) {
+        // Skip inaccessible/empty private playlists cleanly
+        break;
+      }
+      if (res.status === 401) {
+        saveYouTubeOAuthSession(null);
+        throw new Error('Sesi YouTube sudah kedaluwarsa. Silakan hubungkan ulang.');
+      }
+      throw new Error(`Gagal mengambil isi playlist YouTube (${res.status}).`);
+    }
+    const data = (await res.json()) as { nextPageToken?: string };
+    const parsed = parseYouTubePlaylistItemsResponse(data);
+    for (const tr of parsed) {
+      if (seen.has(tr.videoId)) continue;
+      seen.add(tr.videoId);
+      allTracks.push(tr);
+    }
+    if (!data.nextPageToken || allTracks.length >= maxItems) break;
+    pageToken = data.nextPageToken;
   }
-  const data = await res.json();
-  return parseYouTubePlaylistItemsResponse(data);
+
+  return allTracks;
+}
+
+/**
+ * Automatically fetches the user's Liked Music (LL) and all personal YouTube/YT Music
+ * playlists + tracks (paginated), reporting progress along the way.
+ */
+export async function fetchAllYouTubeLibrary(
+  accessToken: string,
+  onProgress?: (progress: YouTubeLibrarySyncProgress) => void,
+  options?: { maxPlaylists?: number; maxLikedTracks?: number; maxTracksPerPlaylist?: number }
+): Promise<YouTubeFullLibraryResult> {
+  const maxPlaylists = options?.maxPlaylists ?? 25;
+  const maxLikedTracks = options?.maxLikedTracks ?? 200;
+  const maxTracksPerPlaylist = options?.maxTracksPerPlaylist ?? 150;
+
+  onProgress?.({
+    stage: 'playlists',
+    currentPlaylistTitle: 'Memuat daftar playlist YouTube...',
+    playlistIndex: 0,
+    playlistTotal: 0,
+    totalTracksFound: 0,
+  });
+
+  const allPlaylists = await fetchMyYouTubePlaylists(accessToken, maxPlaylists);
+  const targetPlaylists = allPlaylists.slice(0, maxPlaylists + 1);
+  const uniqueVideoIds = new Set<string>();
+  const syncedBatches: YouTubeSyncedPlaylistBatch[] = [];
+
+  for (let i = 0; i < targetPlaylists.length; i += 1) {
+    const pl = targetPlaylists[i];
+    const isLiked = pl.id === 'LL';
+    onProgress?.({
+      stage: 'tracks',
+      currentPlaylistTitle: pl.title,
+      playlistIndex: i + 1,
+      playlistTotal: targetPlaylists.length,
+      totalTracksFound: uniqueVideoIds.size,
+    });
+
+    const tracks = await fetchYouTubePlaylistTracks(
+      accessToken,
+      pl.id,
+      isLiked ? maxLikedTracks : maxTracksPerPlaylist
+    ).catch(() => [] as YouTubeTrackCandidate[]);
+
+    if (tracks.length === 0) continue;
+    for (const tr of tracks) {
+      uniqueVideoIds.add(tr.videoId);
+    }
+    syncedBatches.push({
+      id: pl.id,
+      title: pl.title,
+      isLikedMusic: isLiked,
+      tracks,
+    });
+  }
+
+  onProgress?.({
+    stage: 'saving',
+    currentPlaylistTitle: 'Menyimpan ke pustaka Cadence...',
+    playlistIndex: targetPlaylists.length,
+    playlistTotal: targetPlaylists.length,
+    totalTracksFound: uniqueVideoIds.size,
+  });
+
+  return {
+    playlists: syncedBatches,
+    totalUniqueTracks: uniqueVideoIds.size,
+  };
 }
