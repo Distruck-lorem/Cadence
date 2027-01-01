@@ -614,7 +614,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
       {/* Top Floating Chrome Bar (matches Apple Music / Aeri layout) */}
       <header
         data-tauri-drag-region={isTauri ? true : undefined}
-        className="relative z-20 flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 sm:py-3.5"
+        className="relative z-20 flex shrink-0 items-center justify-between gap-2 px-3.5 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top))] sm:px-6 sm:pb-3.5 sm:pt-[calc(0.875rem+env(safe-area-inset-top))]"
       >
         {/* Left: Collapse / Back to Library */}
         <div className="flex items-center gap-2">
@@ -740,7 +740,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
 
         {/* Floating Glassmorphic Options Drawer (Sync Offset, ZH/JA, Pinyin, Arti, Wave, Mode) */}
         {showOptionsPanel && (
-          <div className="absolute right-3.5 top-14 z-40 w-[300px] space-y-3 rounded-2xl border border-white/[0.12] bg-[#141418]/95 p-3.5 text-xs shadow-2xl backdrop-blur-xl sm:right-6 sm:w-[330px]">
+          <div className="absolute right-3.5 top-full z-40 mt-1 w-[300px] space-y-3 rounded-2xl border border-white/[0.12] bg-[#141418]/95 p-3.5 text-xs shadow-2xl backdrop-blur-xl sm:right-6 sm:w-[330px]">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 font-semibold text-white">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[#22D3EE]" />
@@ -1231,7 +1231,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
             </div>
           </div>
 
-          <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 px-3.5 pb-3 pt-1.5 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:px-6 sm:pb-3.5 sm:pt-2">
+          <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 px-3.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-1.5 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:px-6 sm:pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pt-2">
             {/* Left: Mini Cover + Track Meta + Favorite + Playlist */}
             <div className="hidden min-w-0 items-center gap-3 sm:flex">
               <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-white/15 bg-[#1D1D22]">

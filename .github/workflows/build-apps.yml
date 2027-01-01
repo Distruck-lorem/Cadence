@@ -66,6 +66,11 @@ jobs:
           NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: npx --yes @tauri-apps/cli@^2 android init --ci
 
+      - name: Apply Cadence Android icons & safe-area window insets
+        run: |
+          npx --yes @tauri-apps/cli@^2 icon src-tauri/icons/icon-manifest.json
+          node scripts/patch-android-tauri.mjs
+
       - name: Build Android APK (arm64)
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}

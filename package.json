@@ -1,7 +1,7 @@
 {
   "name": "cadence",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,7 +12,7 @@
     "tauri": "npx --yes @tauri-apps/cli@^2",
     "tauri:dev": "npx --yes @tauri-apps/cli@^2 dev",
     "tauri:build": "npx --yes @tauri-apps/cli@^2 build",
-    "tauri:android:init": "npx --yes @tauri-apps/cli@^2 android init",
+    "tauri:android:init": "npx --yes @tauri-apps/cli@^2 android init && npx --yes @tauri-apps/cli@^2 icon src-tauri/icons/icon-manifest.json && node scripts/patch-android-tauri.mjs",
     "tauri:android:build": "npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64"
   },
   "dependencies": {

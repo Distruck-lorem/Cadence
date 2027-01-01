@@ -1261,7 +1261,7 @@ export function App() {
       {route !== 'studio' && (
       <header
         data-tauri-drag-region={isTauriRuntime() ? true : undefined}
-        className={`sticky top-0 z-40 border-b border-white/[0.06] bg-[#08080A]/85 backdrop-blur-md ${
+        className={`sticky top-0 z-40 border-b border-white/[0.06] bg-[#08080A]/90 pt-[env(safe-area-inset-top)] backdrop-blur-md ${
           playHomeEntryIntro && route === 'home' ? 'animate-parallax-header' : ''
         }`}
       >
@@ -1729,7 +1729,7 @@ export function App() {
       {/* Mobile Floating Dark Capsule Dock with Gliding Pill (hidden during immersive full-screen Studio) */}
       {route !== 'studio' && (
       <nav
-        className={`fixed bottom-3 left-3 right-3 z-40 rounded-full border border-white/10 bg-[#141417]/95 p-1.5 backdrop-blur-md sm:hidden ${
+        className={`fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-3 right-3 z-40 rounded-full border border-white/10 bg-[#141417]/95 p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.72)] backdrop-blur-md sm:hidden ${
           playHomeEntryIntro && route === 'home' ? 'animate-parallax-lower' : ''
         }`}
       >
