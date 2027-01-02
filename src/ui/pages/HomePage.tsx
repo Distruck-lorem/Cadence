@@ -40,6 +40,7 @@ interface HomePageProps {
   onOpenSong: (song: Song, initialMode?: 'song' | 'video') => void;
   onPlayPlaylist: (playlist: Playlist, startIndex?: number, shuffle?: boolean) => void;
   onOpenAccount: () => void;
+  isCloudSignedIn?: boolean;
   onSyncYouTubeLibrary?: () => void;
   ytSyncing?: boolean;
   onToggleFavorite: (songId: string) => Promise<void>;
@@ -132,6 +133,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onOpenSong,
   onPlayPlaylist,
   onOpenAccount,
+  isCloudSignedIn = false,
   onSyncYouTubeLibrary,
   ytSyncing = false,
   onToggleFavorite,
@@ -353,11 +355,21 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={onOpenAccount}
+              onClick={() => {
+                if (isCloudSignedIn && onSyncYouTubeLibrary) {
+                  onSyncYouTubeLibrary();
+                } else {
+                  onOpenAccount();
+                }
+              }}
               className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#F8F8FA] px-5 py-2.5 text-xs font-bold text-[#08080A] transition hover:bg-white/90 sm:text-sm"
             >
               <Youtube className="h-4 w-4 text-[#FF0033]" />
-              <span>Hubungkan &amp; Sync YouTube Music</span>
+              <span>
+                {isCloudSignedIn
+                  ? 'Ambil Lagu YouTube Music'
+                  : 'Masuk untuk Sinkronisasi YouTube Music'}
+              </span>
             </button>
           </div>
         </section>

@@ -4,16 +4,48 @@ interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
+export interface AndroidMediaStatePayload {
+  active: boolean;
+  playing: boolean;
+  title: string;
+  artist: string;
+  artworkUrl: string;
+  positionMs: number;
+  durationMs: number;
+  playbackRate: number;
+  isFavorite: boolean;
+  repeatEnabled: boolean;
+  canPrev: boolean;
+  canNext: boolean;
+}
+
 interface CadenceAndroidBridge {
   openExternalUrl: (url: string) => boolean;
   setMediaPlaybackState?: (playing: boolean, title: string, artist: string) => void;
+  updateMediaState?: (
+    active: boolean,
+    playing: boolean,
+    title: string,
+    artist: string,
+    artworkUrl: string,
+    positionMs: number,
+    durationMs: number,
+    playbackRate: number,
+    isFavorite: boolean,
+    repeatEnabled: boolean,
+    canPrev: boolean,
+    canNext: boolean
+  ) => void;
 }
 
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
     CadenceAndroid?: CadenceAndroidBridge;
-    __cadenceMediaControl?: (command: 'toggle' | 'play' | 'pause' | 'next' | 'prev') => void;
+    __cadenceMediaControl?: (
+      command: 'toggle' | 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'favorite' | 'repeat',
+      value?: number
+    ) => void;
   }
 }
 
@@ -35,17 +67,55 @@ export function isAndroidNative(): boolean {
   return isTauriRuntime() && /android/i.test(window.navigator?.userAgent ?? '');
 }
 
+export function updateAndroidMediaState(payload: AndroidMediaStatePayload): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (typeof window.CadenceAndroid?.updateMediaState === 'function') {
+      window.CadenceAndroid.updateMediaState(
+        payload.active,
+        payload.playing,
+        payload.title,
+        payload.artist,
+        payload.artworkUrl,
+        payload.positionMs,
+        payload.durationMs,
+        payload.playbackRate,
+        payload.isFavorite,
+        payload.repeatEnabled,
+        payload.canPrev,
+        payload.canNext
+      );
+      return;
+    }
+    window.CadenceAndroid?.setMediaPlaybackState?.(
+      payload.active && payload.playing,
+      payload.title,
+      payload.artist
+    );
+  } catch {
+    // ignore outside Android Tauri runtime
+  }
+}
+
 export function setAndroidMediaPlaybackState(
   playing: boolean,
   title: string,
   artist: string
 ): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.CadenceAndroid?.setMediaPlaybackState?.(playing, title, artist);
-  } catch {
-    // ignore outside Android Tauri runtime
-  }
+  updateAndroidMediaState({
+    active: playing,
+    playing,
+    title,
+    artist,
+    artworkUrl: '',
+    positionMs: 0,
+    durationMs: 0,
+    playbackRate: 1,
+    isFavorite: false,
+    repeatEnabled: false,
+    canPrev: true,
+    canNext: true,
+  });
 }
 
 export function openExternalUrlNative(url: string): boolean {

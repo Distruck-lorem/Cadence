@@ -6,6 +6,30 @@ const CLIENT_ID_STORAGE_KEY = 'cadence_google_yt_client_id';
 const SESSION_STORAGE_KEY = 'cadence_yt_oauth_session_v1';
 const LAST_SYNC_STORAGE_KEY = 'cadence_yt_last_sync_at';
 const OAUTH_REDIRECT_STATE = 'cadence_yt_sync';
+const AUTO_YT_SYNC_PENDING_KEY = 'cadence_auto_yt_sync_after_login';
+
+export function markPendingAutoYouTubeSync(): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.setItem(AUTO_YT_SYNC_PENDING_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumePendingAutoYouTubeSync(): boolean {
+  if (typeof window === 'undefined' || !window.sessionStorage) return false;
+  try {
+    const val = window.sessionStorage.getItem(AUTO_YT_SYNC_PENDING_KEY);
+    if (val === '1') {
+      window.sessionStorage.removeItem(AUTO_YT_SYNC_PENDING_KEY);
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 export interface YouTubeChannelProfile {
   id: string;
@@ -135,16 +159,25 @@ export function saveYouTubeOAuthSession(session: YouTubeOAuthSession | null): vo
   }
 }
 
-export function buildYouTubeOAuthRedirectUrl(clientId: string, redirectUri: string): string {
+export function buildYouTubeOAuthRedirectUrl(
+  clientId: string,
+  redirectUri: string,
+  loginHint?: string
+): string {
   const params = new URLSearchParams({
     client_id: clientId.trim(),
     redirect_uri: redirectUri,
     response_type: 'token',
     scope: YOUTUBE_SCOPE,
     include_granted_scopes: 'true',
-    prompt: 'consent',
     state: OAUTH_REDIRECT_STATE,
   });
+  const hint = loginHint?.trim();
+  if (hint) {
+    params.set('login_hint', hint);
+  } else {
+    params.set('prompt', 'select_account');
+  }
   return `${GOOGLE_OAUTH_AUTH_ENDPOINT}?${params.toString()}`;
 }
 
@@ -166,10 +199,10 @@ export function parseYouTubeOAuthHashFragment(
   return { accessToken, expiresIn };
 }
 
-export function startYouTubeOAuthRedirect(clientId: string): void {
+export function startYouTubeOAuthRedirect(clientId: string, loginHint?: string): void {
   if (typeof window === 'undefined') return;
   const redirectUri = `${window.location.origin}${window.location.pathname}`;
-  window.location.assign(buildYouTubeOAuthRedirectUrl(clientId, redirectUri));
+  window.location.assign(buildYouTubeOAuthRedirectUrl(clientId, redirectUri, loginHint));
 }
 
 export async function consumeYouTubeOAuthRedirectFromWindow(): Promise<{
@@ -233,7 +266,10 @@ function ensureGoogleIdentityScript(): Promise<void> {
   return gisLoadPromise;
 }
 
-export async function connectYouTubeWithOAuth(clientId: string): Promise<YouTubeOAuthSession> {
+export async function connectYouTubeWithOAuth(
+  clientId: string,
+  loginHint?: string
+): Promise<YouTubeOAuthSession> {
   const cleanId = clientId.trim();
   if (!cleanId) {
     throw new Error('Google OAuth Client ID belum diisi.');
@@ -243,7 +279,7 @@ export async function connectYouTubeWithOAuth(clientId: string): Promise<YouTube
   const isMobileBrowser =
     typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
   if (isMobileBrowser) {
-    startYouTubeOAuthRedirect(cleanId);
+    startYouTubeOAuthRedirect(cleanId, loginHint);
     // Page is navigating away; return a never-resolving promise until redirect completes
     return new Promise<YouTubeOAuthSession>(() => {});
   }
@@ -252,7 +288,7 @@ export async function connectYouTubeWithOAuth(clientId: string): Promise<YouTube
 
   const oauth2 = window.google?.accounts?.oauth2;
   if (!oauth2) {
-    startYouTubeOAuthRedirect(cleanId);
+    startYouTubeOAuthRedirect(cleanId, loginHint);
     return new Promise<YouTubeOAuthSession>(() => {});
   }
 
@@ -275,13 +311,13 @@ export async function connectYouTubeWithOAuth(clientId: string): Promise<YouTube
         },
         error_callback: (err) => {
           if (err?.type === 'popup_failed_to_open') {
-            startYouTubeOAuthRedirect(cleanId);
+            startYouTubeOAuthRedirect(cleanId, loginHint);
             return;
           }
           reject(new Error(err?.message || 'Popup login YouTube ditutup atau diblokir.'));
         },
       });
-      client.requestAccessToken({ prompt: 'consent' });
+      client.requestAccessToken({ prompt: loginHint ? '' : 'select_account' });
     }
   );
 

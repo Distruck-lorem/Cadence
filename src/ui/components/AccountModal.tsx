@@ -3,8 +3,6 @@ import {
   Check,
   Cloud,
   CloudOff,
-  Download,
-  ExternalLink,
   Eye,
   EyeOff,
   Flame,
@@ -27,27 +25,8 @@ import {
   signUpWithEmail,
   type CloudUser,
 } from '../../core/cloud/neonClient';
-import {
-  connectYouTubeWithOAuth,
-  fetchMyYouTubePlaylists,
-  fetchYouTubePlaylistTracks,
-  getSavedGoogleClientId,
-  readLastYouTubeSyncAt,
-  readYouTubeOAuthSession,
-  saveGoogleClientId,
-  saveYouTubeOAuthSession,
-  type YouTubeLibrarySyncProgress,
-  type YouTubeOAuthSession,
-  type YouTubeTrackCandidate,
-  type YouTubeUserPlaylist,
-} from '../../core/cloud/youtubeAuth';
-import {
-  getNativePlatformInfo,
-  isAndroidNative,
-  isTauriRuntime,
-  openExternalUrlNative,
-  openNativeYouTubeLogin,
-} from '../../core/platform/tauriBridge';
+import { markPendingAutoYouTubeSync } from '../../core/cloud/youtubeAuth';
+import { isAndroidNative, openExternalUrlNative } from '../../core/platform/tauriBridge';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from '../../core/srs/streakEngine';
 import {
   createAccount,
@@ -82,11 +61,6 @@ interface AccountModalProps {
   onManualSync: () => Promise<void>;
   onMigrateLocalToCloud: () => Promise<void>;
   onAccountChanged: () => Promise<void>;
-  ytSyncProgress?: YouTubeLibrarySyncProgress | null;
-  onSyncAllYouTubeLibrary?: (
-    session: YouTubeOAuthSession
-  ) => Promise<{ totalSongs: number; newSongs: number; playlistCount: number }>;
-  onImportYouTubeTracks?: (playlistTitle: string, tracks: YouTubeTrackCandidate[]) => Promise<number>;
   onClose: () => void;
 }
 
@@ -121,13 +95,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onManualSync,
   onMigrateLocalToCloud,
   onAccountChanged,
-  ytSyncProgress,
-  onSyncAllYouTubeLibrary,
-  onImportYouTubeTracks,
   onClose,
 }) => {
-  const isTauri = isTauriRuntime();
-  const [isNativeMobile, setIsNativeMobile] = useState<boolean>(() => isAndroidNative());
   const [sectionTab, setSectionTab] = useState<'cloud' | 'local'>('cloud');
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [authName, setAuthName] = useState('');
@@ -138,17 +107,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [migrating, setMigrating] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-
-  const [ytSession, setYtSession] = useState<YouTubeOAuthSession | null>(() =>
-    readYouTubeOAuthSession()
-  );
-  const [ytClientId, setYtClientId] = useState(() => getSavedGoogleClientId());
-  const [showYtClientSetup, setShowYtClientSetup] = useState(false);
-  const [ytConnecting, setYtConnecting] = useState(false);
-  const [ytPlaylists, setYtPlaylists] = useState<YouTubeUserPlaylist[]>([]);
-  const [ytLoadingPlaylists, setYtLoadingPlaylists] = useState(false);
-  const [ytImportingId, setYtImportingId] = useState<string | null>(null);
-  const [ytLastSyncedAt, setYtLastSyncedAt] = useState<number | null>(() => readLastYouTubeSyncAt());
 
   const [editName, setEditName] = useState(activeAccount.name);
   const [editAvatar, setEditAvatar] = useState(activeAccount.avatar);
@@ -165,19 +123,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
   const activeSummary = computeStreakSummary(streakLogs);
   const localOnlyAccounts = accounts.filter((a) => !a.isCloud);
-
-  useEffect(() => {
-    if (!isTauri) return;
-    let cancelled = false;
-    void getNativePlatformInfo().then((info) => {
-      if (!cancelled && info) {
-        setIsNativeMobile(Boolean(info.isMobile));
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isTauri]);
 
   useEffect(() => {
     setEditName(activeAccount.name);
@@ -205,139 +150,28 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
+    if (isAndroidNative()) {
+      const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app/?yt_sync=1');
+      if (opened) {
+        setInfoMsg(
+          'Cadence Web dibuka di Chrome untuk login Google & sinkronisasi otomatis lagu YouTube ke akun Cloud kamu. Di APK, kamu juga bisa langsung masuk memakai Email & Password.'
+        );
+      } else {
+        setErrorMsg('Masuk lewat Email & Password di APK, atau buka Cadence Web di Chrome.');
+      }
+      return;
+    }
     setGoogleLoading(true);
     try {
-      await signInWithGoogle();
+      markPendingAutoYouTubeSync();
+      const callbackUrl =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}${window.location.pathname}?post_login_yt=1`
+          : 'https://cadence-two-blond.vercel.app/?post_login_yt=1';
+      await signInWithGoogle(callbackUrl);
     } catch (err) {
       setErrorMsg(mapAuthErrorMessage(err));
       setGoogleLoading(false);
-    }
-  };
-
-  const handleNativeYouTubeWindow = async () => {
-    setErrorMsg(null);
-    setInfoMsg(null);
-    const result = await openNativeYouTubeLogin();
-    if (result === 'desktop_window') {
-      setInfoMsg(
-        'Jendela login YouTube dibuka. Masuk dengan akun Google/YouTube kamu agar pemutar memakai sesi YouTube milikmu.'
-      );
-    } else if (result === 'android_external') {
-      setInfoMsg(
-        'YouTube Music dibuka di aplikasi/browser HP. Salin link lagu atau playlist lalu tempel di halaman Home Cadence.'
-      );
-    } else {
-      setErrorMsg('Tidak dapat membuka YouTube Music secara otomatis di perangkat ini.');
-    }
-  };
-
-  const handleOpenWebForYouTubeOAuth = () => {
-    setErrorMsg(null);
-    setInfoMsg(null);
-    const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app/?yt_sync=1');
-    if (opened) {
-      setInfoMsg(
-        'Cadence Web dibuka di browser Chrome untuk login YouTube & otomatis mengambil semua Lagu Disukai + Playlist kamu. Setelah selesai, data langsung tersinkron ke APK lewat Akun Cloud.'
-      );
-    } else {
-      setErrorMsg(
-        'Gagal membuka browser eksternal. Buka https://cadence-two-blond.vercel.app/?yt_sync=1 secara manual di Chrome.'
-      );
-    }
-  };
-
-  const handleTriggerFullYouTubeSync = async (session: YouTubeOAuthSession) => {
-    if (!onSyncAllYouTubeLibrary) return;
-    setErrorMsg(null);
-    setInfoMsg(null);
-    try {
-      const summary = await onSyncAllYouTubeLibrary(session);
-      setYtLastSyncedAt(readLastYouTubeSyncAt());
-      setInfoMsg(
-        summary.totalSongs > 0
-          ? `Berhasil mengambil ${summary.totalSongs} lagu (${summary.newSongs} baru) dari ${summary.playlistCount} playlist YouTube Music!`
-          : 'Terhubung ke YouTube, namun tidak ada lagu yang ditemukan di playlist/Lagu Disukai.'
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyinkronkan lagu YouTube.');
-    }
-  };
-
-  const loadYouTubePlaylists = async (token: string) => {
-    setYtLoadingPlaylists(true);
-    try {
-      const lists = await fetchMyYouTubePlaylists(token);
-      setYtPlaylists(lists);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengambil daftar playlist YouTube.');
-    } finally {
-      setYtLoadingPlaylists(false);
-    }
-  };
-
-  useEffect(() => {
-    if (ytSession?.accessToken && ytPlaylists.length === 0) {
-      void loadYouTubePlaylists(ytSession.accessToken);
-    }
-  }, [ytSession?.accessToken]);
-
-  const handleConnectYouTubeApi = async () => {
-    setErrorMsg(null);
-    setInfoMsg(null);
-    const cleanId = ytClientId.trim();
-    if (!cleanId) {
-      setShowYtClientSetup(true);
-      return;
-    }
-    saveGoogleClientId(cleanId);
-    setYtConnecting(true);
-    try {
-      const sess = await connectYouTubeWithOAuth(cleanId);
-      setYtSession(sess);
-      setShowYtClientSetup(false);
-      if (onSyncAllYouTubeLibrary) {
-        setInfoMsg(
-          `Terhubung ke YouTube${sess.channel?.title ? ` (${sess.channel.title})` : ''}. Otomatis mengambil semua Lagu Disukai & Playlist...`
-        );
-        await handleTriggerFullYouTubeSync(sess);
-        void loadYouTubePlaylists(sess.accessToken);
-      } else {
-        setInfoMsg(
-          `Berhasil terhubung ke YouTube${sess.channel?.title ? ` (${sess.channel.title})` : ''}!`
-        );
-        await loadYouTubePlaylists(sess.accessToken);
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghubungkan akun YouTube.');
-    } finally {
-      setYtConnecting(false);
-    }
-  };
-
-  const handleDisconnectYouTubeApi = () => {
-    saveYouTubeOAuthSession(null);
-    setYtSession(null);
-    setYtPlaylists([]);
-    setInfoMsg('Koneksi YouTube API dilepas.');
-  };
-
-  const handleImportSingleYouTubePlaylist = async (pl: YouTubeUserPlaylist) => {
-    if (!ytSession?.accessToken || !onImportYouTubeTracks) return;
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setYtImportingId(pl.id);
-    try {
-      const tracks = await fetchYouTubePlaylistTracks(ytSession.accessToken, pl.id, 50);
-      if (tracks.length === 0) {
-        setErrorMsg(`Playlist "${pl.title}" kosong atau tidak dapat dibaca.`);
-        return;
-      }
-      const importedCount = await onImportYouTubeTracks(pl.title, tracks);
-      setInfoMsg(`Berhasil mengimpor ${importedCount} lagu dari "${pl.title}" ke Musik & Playlist!`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengimpor playlist YouTube.');
-    } finally {
-      setYtImportingId(null);
     }
   };
 
@@ -1068,168 +902,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             )}
           </>
         )}
-
-        {/* YouTube Player Session & Playlist Importer Section */}
-        <div className="space-y-3 rounded-2xl border border-[#FF455E]/25 bg-[#1D1D22]/75 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Youtube className="h-4 w-4 text-[#FF455E]" />
-              <div>
-                <div className="text-xs font-semibold text-[#F8F8FA]">
-                  Integrasi Akun YouTube
-                </div>
-                <div className="text-[11px] text-[#9A9AA6]">
-                  {isNativeMobile
-                    ? 'Login YouTube via Chrome untuk langsung ambil semua Lagu Disukai & Playlist ke Akun Cloud'
-                    : 'Login akun YouTube untuk langsung ambil semua Lagu Disukai & Playlist otomatis'}
-                </div>
-              </div>
-            </div>
-            {ytSession?.channel && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#34D399]/35 bg-[#34D399]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#34D399]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
-                {ytSession.channel.title}
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {isTauri && (
-              <button
-                type="button"
-                onClick={() => void handleNativeYouTubeWindow()}
-                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#FF455E]/40 bg-[#FF455E]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#FF455E]/25"
-              >
-                <ExternalLink className="h-3.5 w-3.5 text-[#FF455E]" />
-                <span>{isNativeMobile ? 'Buka YouTube Music' : 'Login Sesi YouTube Music'}</span>
-              </button>
-            )}
-
-            {isNativeMobile ? (
-              <button
-                type="button"
-                onClick={handleOpenWebForYouTubeOAuth}
-                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#22D3EE]/25"
-              >
-                <Youtube className="h-3.5 w-3.5 text-[#FF455E]" />
-                <span>Sync Semua Lagu YouTube</span>
-              </button>
-            ) : ytSession ? (
-              <>
-                <button
-                  type="button"
-                  disabled={Boolean(ytSyncProgress) || ytLoadingPlaylists}
-                  onClick={() => void handleTriggerFullYouTubeSync(ytSession)}
-                  className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#22D3EE]/25 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 text-[#22D3EE] ${ytSyncProgress ? 'animate-spin' : ''}`} />
-                  <span>{ytSyncProgress ? 'Mengambil Semua Lagu...' : 'Sync Semua Lagu YouTube'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDisconnectYouTubeApi}
-                  className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#141417] px-3 py-2 text-xs font-medium text-[#9A9AA6] hover:text-[#FF455E]"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>Putuskan</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={ytConnecting || Boolean(ytSyncProgress)}
-                onClick={() => void handleConnectYouTubeApi()}
-                className="oled-pill inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-semibold text-[#F8F8FA] hover:bg-[#22D3EE]/25 disabled:opacity-50"
-              >
-                {ytConnecting || ytSyncProgress ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#22D3EE]" />
-                ) : (
-                  <Youtube className="h-3.5 w-3.5 text-[#FF455E]" />
-                )}
-                <span>Login YouTube &amp; Ambil Semua Lagu</span>
-              </button>
-            )}
-          </div>
-
-          {ytSyncProgress && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#22D3EE]/30 bg-[#141417] px-3 py-2 text-[11px] text-[#E4E4EA]">
-              <span className="inline-flex min-w-0 items-center gap-2 truncate">
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#22D3EE]" />
-                <span className="truncate">
-                  {ytSyncProgress.playlistTotal > 0
-                    ? `Playlist ${ytSyncProgress.playlistIndex}/${ytSyncProgress.playlistTotal}: ${ytSyncProgress.currentPlaylistTitle}`
-                    : ytSyncProgress.currentPlaylistTitle || 'Memuat pustaka YouTube...'}
-                </span>
-              </span>
-              <span className="shrink-0 font-dotmatrix text-[10px] font-bold text-[#22D3EE]">
-                {ytSyncProgress.totalTracksFound} LAGU
-              </span>
-            </div>
-          )}
-
-          {!ytSyncProgress && ytLastSyncedAt && (
-            <div className="text-[10px] text-[#9A9AA6]">
-              Terakhir sinkron YouTube: {formatSyncTime(ytLastSyncedAt)}
-            </div>
-          )}
-
-          {showYtClientSetup && !ytSession && (
-            <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#141417] p-3 text-[11px] text-[#9A9AA6]">
-              <div>
-                Untuk membaca playlist pribadi via YouTube Data API v3, masukkan Google OAuth
-                Client ID (gratis dari Google Cloud Console):
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={ytClientId}
-                  onChange={(e) => setYtClientId(e.target.value)}
-                  placeholder="xxxx.apps.googleusercontent.com"
-                  className="w-full rounded-lg border border-white/[0.1] bg-[#0B0B0E] px-3 py-1.5 text-xs text-[#F8F8FA] placeholder-[#5A5A66] focus:border-[#22D3EE]/55 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={!ytClientId.trim() || ytConnecting}
-                  onClick={() => void handleConnectYouTubeApi()}
-                  className="shrink-0 cursor-pointer rounded-lg bg-[#22D3EE] px-3 py-1.5 text-xs font-bold text-[#08080A] disabled:opacity-40"
-                >
-                  Hubungkan
-                </button>
-              </div>
-            </div>
-          )}
-
-          {ytSession && ytPlaylists.length > 0 && (
-            <div className="max-h-48 space-y-1.5 overflow-y-auto pt-1">
-              {ytPlaylists.map((pl) => (
-                <div
-                  key={pl.id}
-                  className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-[#141417] px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-[#F8F8FA]">{pl.title}</div>
-                    <div className="text-[10px] text-[#9A9AA6]">
-                      {pl.id === 'LL' ? 'Otomatis dari akun YouTube' : `${pl.itemCount} video`}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={ytImportingId === pl.id}
-                    onClick={() => void handleImportSingleYouTubePlaylist(pl)}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/12 px-2.5 py-1 text-[11px] font-semibold text-[#22D3EE] hover:bg-[#22D3EE]/20 disabled:opacity-45"
-                  >
-                    {ytImportingId === pl.id ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Download className="h-3 w-3" />
-                    )}
-                    <span>Impor</span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
 
         {infoMsg && (
           <div className="rounded-2xl border border-[#34D399]/35 bg-[#34D399]/10 px-3.5 py-2.5 text-xs text-[#34D399]">

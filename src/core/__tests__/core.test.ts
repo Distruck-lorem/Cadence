@@ -1619,12 +1619,17 @@ describe('M22: YouTube Data API v3 Playlist & Track Parsers', () => {
     ]);
   });
 
-  it('builds OAuth redirect URL, parses access_token hash fragment, and merges synced playlist songIds without duplicates', () => {
-    const url = buildYouTubeOAuthRedirectUrl('my-client.apps.googleusercontent.com', 'https://cadence-two-blond.vercel.app/');
+  it('builds OAuth redirect URL with optional login_hint, parses access_token hash fragment, and merges synced playlist songIds without duplicates', () => {
+    const url = buildYouTubeOAuthRedirectUrl(
+      'my-client.apps.googleusercontent.com',
+      'https://cadence-two-blond.vercel.app/',
+      'user@example.com'
+    );
     expect(url).toContain('client_id=my-client.apps.googleusercontent.com');
     expect(url).toContain('response_type=token');
     expect(url).toContain('youtube.readonly');
     expect(url).toContain('state=cadence_yt_sync');
+    expect(url).toContain('login_hint=user%40example.com');
 
     expect(
       parseYouTubeOAuthHashFragment('#access_token=tok_abc&expires_in=3599&state=cadence_yt_sync')

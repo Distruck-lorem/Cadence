@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { setAndroidMediaPlaybackState } from '../../core/platform/tauriBridge';
+import { updateAndroidMediaState } from '../../core/platform/tauriBridge';
 import type { Song } from '../../core/types';
 
 interface UseMediaSessionOptions {
@@ -9,6 +9,8 @@ interface UseMediaSessionOptions {
   currentTime: number;
   duration: number;
   playbackRate: number;
+  isFavorite?: boolean;
+  repeatEnabled?: boolean;
   canPrev: boolean;
   canNext: boolean;
   onPlay: () => void;
@@ -16,12 +18,22 @@ interface UseMediaSessionOptions {
   onSeekTo: (seconds: number, shouldPlay?: boolean) => void;
   onPrev?: () => void;
   onNext?: () => void;
+  onToggleFavorite?: () => void;
+  onToggleRepeat?: () => void;
 }
 
 const DEFAULT_SEEK_OFFSET_SEC = 10;
 
 function isMediaSessionSupported(): boolean {
   return typeof navigator !== 'undefined' && 'mediaSession' in navigator;
+}
+
+function getPrimaryArtworkUrl(song: Song | null, videoId: string | null): string {
+  if (!videoId || videoId.startsWith('demo_')) return '';
+  if (song?.thumbnailUrl && /^https?:\/\//i.test(song.thumbnailUrl)) {
+    return song.thumbnailUrl;
+  }
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 }
 
 function buildArtwork(song: Song | null, videoId: string): MediaImage[] {
@@ -41,8 +53,8 @@ function buildArtwork(song: Song | null, videoId: string): MediaImage[] {
 }
 
 /**
- * Integrates Cadence playback with the browser/OS Media Session API so metadata
- * and play/pause/seek/track controls stay available outside the app window.
+ * Integrates Cadence playback with both the browser OS Media Session API and the
+ * native Android MediaSession/MediaStyle service (live seekbar, artwork, lockscreen controls).
  */
 export function useMediaSession({
   song,
@@ -51,6 +63,8 @@ export function useMediaSession({
   currentTime,
   duration,
   playbackRate,
+  isFavorite = false,
+  repeatEnabled = false,
   canPrev,
   canNext,
   onPlay,
@@ -58,6 +72,8 @@ export function useMediaSession({
   onSeekTo,
   onPrev,
   onNext,
+  onToggleFavorite,
+  onToggleRepeat,
 }: UseMediaSessionOptions): void {
   const stateRef = useRef({
     currentTime,
@@ -70,6 +86,8 @@ export function useMediaSession({
     onSeekTo,
     onPrev,
     onNext,
+    onToggleFavorite,
+    onToggleRepeat,
   });
   stateRef.current = {
     currentTime,
@@ -82,10 +100,21 @@ export function useMediaSession({
     onSeekTo,
     onPrev,
     onNext,
+    onToggleFavorite,
+    onToggleRepeat,
   };
 
   const lastPositionPushRef = useRef(0);
+  const lastAndroidSyncRef = useRef({ wallMs: 0, posSec: 0, sig: '' });
   const active = Boolean(videoId && !videoId.startsWith('demo_'));
+  const effectiveDuration =
+    Number.isFinite(duration) && duration > 0
+      ? duration
+      : Number.isFinite(song?.sourceDuration) && (song?.sourceDuration ?? 0) > 0
+        ? song!.sourceDuration!
+        : 0;
+  const artworkUrl = getPrimaryArtworkUrl(song, videoId);
+  const safeRate = playbackRate > 0 ? playbackRate : 1;
 
   // Sync metadata (title, artist, artwork) whenever active song/video changes
   useEffect(() => {
@@ -110,34 +139,92 @@ export function useMediaSession({
     }
   }, [active, videoId, song?.id, song?.title, song?.artist, song?.thumbnailUrl]);
 
-  // Sync playback state with browser MediaSession + Android Foreground Media Service
+  // Sync playback state with browser MediaSession
   useEffect(() => {
-    setAndroidMediaPlaybackState(
-      Boolean(active && isPlaying),
-      song?.title || 'Cadence',
-      song?.artist || 'YouTube Music'
-    );
     if (!isMediaSessionSupported() || !active) return;
     try {
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     } catch {
       // ignore
     }
-  }, [active, isPlaying, song?.title, song?.artist]);
+  }, [active, isPlaying]);
 
-  // Receive lockscreen / notification transport controls from Android CadenceMediaService
+  // Sync full native Android MediaSession + MediaStyle card (metadata, artwork, live seekbar, custom actions)
+  useEffect(() => {
+    const title = song?.title || 'Cadence';
+    const artist = song?.artist || 'YouTube Music';
+    const durRounded = Math.round(effectiveDuration);
+    const sig = `${active}|${isPlaying}|${song?.id ?? ''}|${title}|${artist}|${artworkUrl}|${durRounded}|${safeRate}|${isFavorite}|${repeatEnabled}|${canPrev}|${canNext}`;
+
+    const nowWall = performance.now();
+    const prev = lastAndroidSyncRef.current;
+    const elapsedWallSec = (nowWall - prev.wallMs) / 1000;
+    const expectedPosSec = isPlaying ? prev.posSec + elapsedWallSec * safeRate : prev.posSec;
+    const posJumped = Math.abs(currentTime - expectedPosSec) > 2.2;
+    const driftRefreshDue = isPlaying && nowWall - prev.wallMs >= 12_000;
+
+    if (prev.sig === sig && !posJumped && !driftRefreshDue) {
+      return;
+    }
+
+    lastAndroidSyncRef.current = { wallMs: nowWall, posSec: currentTime, sig };
+
+    updateAndroidMediaState({
+      active,
+      playing: Boolean(active && isPlaying),
+      title,
+      artist,
+      artworkUrl,
+      positionMs: Math.round(Math.max(0, currentTime) * 1000),
+      durationMs: Math.round(Math.max(0, effectiveDuration) * 1000),
+      playbackRate: safeRate,
+      isFavorite: Boolean(isFavorite),
+      repeatEnabled: Boolean(repeatEnabled),
+      canPrev: Boolean(canPrev || onPrev),
+      canNext: Boolean(canNext && onNext),
+    });
+  }, [
+    active,
+    isPlaying,
+    song?.id,
+    song?.title,
+    song?.artist,
+    artworkUrl,
+    currentTime,
+    effectiveDuration,
+    safeRate,
+    isFavorite,
+    repeatEnabled,
+    canPrev,
+    canNext,
+    Boolean(onPrev),
+    Boolean(onNext),
+  ]);
+
+  // Receive lockscreen / system media card controls from Android CadenceMediaService
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    window.__cadenceMediaControl = (cmd) => {
-      if (cmd === 'play') stateRef.current.onPlay();
-      else if (cmd === 'pause') stateRef.current.onPause();
+    window.__cadenceMediaControl = (cmd, value) => {
+      const s = stateRef.current;
+      if (cmd === 'play') s.onPlay();
+      else if (cmd === 'pause') s.onPause();
       else if (cmd === 'toggle') {
-        if (stateRef.current.isPlaying) stateRef.current.onPause();
-        else stateRef.current.onPlay();
-      } else if (cmd === 'next' && stateRef.current.canNext) {
-        stateRef.current.onNext?.();
-      } else if (cmd === 'prev' && stateRef.current.canPrev) {
-        stateRef.current.onPrev?.();
+        if (s.isPlaying) s.onPause();
+        else s.onPlay();
+      } else if (cmd === 'next' && s.canNext) {
+        s.onNext?.();
+      } else if (cmd === 'prev') {
+        if (s.currentTime > 3.5 || !s.canPrev || !s.onPrev) {
+          s.onSeekTo(0, s.isPlaying);
+        } else {
+          s.onPrev();
+        }
+      } else if (cmd === 'seek' && typeof value === 'number' && Number.isFinite(value)) {
+        s.onSeekTo(Math.max(0, value), s.isPlaying);
+      } else if (cmd === 'favorite') {
+        s.onToggleFavorite?.();
+      } else if (cmd === 'repeat') {
+        s.onToggleRepeat?.();
       }
     };
     return () => {
@@ -145,7 +232,7 @@ export function useMediaSession({
     };
   }, []);
 
-  // Register OS/notification media action handlers
+  // Register OS/notification media action handlers for Web / PWA
   useEffect(() => {
     if (!isMediaSessionSupported() || !active) return;
     const ms = navigator.mediaSession;
@@ -185,10 +272,14 @@ export function useMediaSession({
         stateRef.current.isPlaying
       );
     });
-    safeSet(
-      'previoustrack',
-      canPrev && onPrev ? () => stateRef.current.onPrev?.() : null
-    );
+    safeSet('previoustrack', () => {
+      const s = stateRef.current;
+      if (s.currentTime > 3.5 || !s.canPrev || !s.onPrev) {
+        s.onSeekTo(0, s.isPlaying);
+      } else {
+        s.onPrev();
+      }
+    });
     safeSet(
       'nexttrack',
       canNext && onNext ? () => stateRef.current.onNext?.() : null
@@ -206,11 +297,11 @@ export function useMediaSession({
     };
   }, [active, canPrev, canNext, Boolean(onPrev), Boolean(onNext)]);
 
-  // Throttled position state sync so progress bar stays accurate on lock screen / media widget
+  // Throttled position state sync so progress bar stays accurate on Web lock screen / media widget
   useEffect(() => {
     if (!isMediaSessionSupported() || !active) return;
     if (typeof navigator.mediaSession.setPositionState !== 'function') return;
-    if (!Number.isFinite(duration) || duration <= 0) return;
+    if (!Number.isFinite(effectiveDuration) || effectiveDuration <= 0) return;
 
     const now = performance.now();
     if (now - lastPositionPushRef.current < 900 && isPlaying) return;
@@ -218,12 +309,12 @@ export function useMediaSession({
 
     try {
       navigator.mediaSession.setPositionState({
-        duration,
-        playbackRate: playbackRate > 0 ? playbackRate : 1,
-        position: Math.min(duration, Math.max(0, currentTime)),
+        duration: effectiveDuration,
+        playbackRate: safeRate,
+        position: Math.min(effectiveDuration, Math.max(0, currentTime)),
       });
     } catch {
       // ignore invalid timing edge cases during track transitions
     }
-  }, [active, currentTime, duration, playbackRate, isPlaying]);
+  }, [active, currentTime, effectiveDuration, safeRate, isPlaying]);
 }

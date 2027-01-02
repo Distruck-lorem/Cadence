@@ -26,14 +26,17 @@ import {
 } from './core/cloud/neonClient';
 import { cloudAccountIdForUser, readSyncMeta } from './core/cloud/syncMeta';
 import {
+  connectYouTubeWithOAuth,
+  consumePendingAutoYouTubeSync,
   consumeYouTubeOAuthRedirectFromWindow,
   fetchAllYouTubeLibrary,
+  getSavedGoogleClientId,
   mergeSyncedPlaylistSongIds,
   readYouTubeOAuthSession,
   saveLastYouTubeSyncAt,
+  startYouTubeOAuthRedirect,
   type YouTubeLibrarySyncProgress,
   type YouTubeOAuthSession,
-  type YouTubeTrackCandidate,
 } from './core/cloud/youtubeAuth';
 import { getLanguageAdapter } from './core/language/registry';
 import { findBestLyrics } from './core/lyrics/lrclib';
@@ -50,8 +53,10 @@ import { buildPlaylistOrder, stepPlaylistOrder } from './core/player/playlistQue
 import type { VideoAnchorRect } from './core/player/studioLayout';
 import {
   closeNativeWindow,
+  isAndroidNative,
   isTauriRuntime,
   minimizeNativeWindow,
+  openExternalUrlNative,
   toggleMaximizeNativeWindow,
 } from './core/platform/tauriBridge';
 import { getCardPhase, getDueCards, getNextDueTimestamp } from './core/srs/fsrsEngine';
@@ -216,6 +221,9 @@ export function App() {
     text: string;
   } | null>(null);
   const ytSyncInFlightRef = useRef(false);
+  const syncAllYouTubeRef = useRef<
+    ((session: YouTubeOAuthSession) => Promise<{ totalSongs: number; newSongs: number; playlistCount: number }>) | null
+  >(null);
   const wasPlayingRef = useRef(false);
   const [splashState, setSplashState] = useState<'visible' | 'exiting' | 'done'>('visible');
 
@@ -344,6 +352,10 @@ export function App() {
       await refreshLocalGuestCount();
       await reloadAllData();
       await runCloudSync(user);
+      const existingYt = readYouTubeOAuthSession();
+      if (existingYt && syncAllYouTubeRef.current) {
+        void syncAllYouTubeRef.current(existingYt).catch(() => {});
+      }
     },
     [player, refreshLocalGuestCount, reloadAllData, runCloudSync]
   );
@@ -419,6 +431,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const hasPostLoginYt = params.get('post_login_yt') === '1';
+    if (hasPostLoginYt) {
+      params.delete('post_login_yt');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+    const wantsPostLoginYtSync = hasPostLoginYt || consumePendingAutoYouTubeSync();
+
     void (async () => {
       if (isNeonConfigured) {
         const session = await getCloudSession();
@@ -432,7 +453,19 @@ export function App() {
           setLastSyncedAt(meta.lastSyncedAt || null);
           await refreshLocalGuestCount();
           await reloadAllData();
-          void runCloudSync(session.user);
+          await runCloudSync(session.user);
+
+          if (wantsPostLoginYtSync && !window.location.hash.includes('access_token=')) {
+            const existingYt = readYouTubeOAuthSession();
+            if (existingYt && syncAllYouTubeRef.current) {
+              void syncAllYouTubeRef.current(existingYt).catch(() => {});
+            } else if (!isAndroidNative()) {
+              const clientId = getSavedGoogleClientId();
+              if (clientId) {
+                startYouTubeOAuthRedirect(clientId, session.user.email);
+              }
+            }
+          }
           return;
         }
       }
@@ -864,6 +897,49 @@ export function App() {
     [reloadAllData, runCloudSync, goToRoute]
   );
 
+  syncAllYouTubeRef.current = handleSyncAllYouTubeLibrary;
+
+  const handleQuickSyncYouTube = useCallback(async () => {
+    if (ytSyncInFlightRef.current) return;
+    if (isAndroidNative()) {
+      const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app/?yt_sync=1');
+      setYtSyncBanner(
+        opened
+          ? {
+              kind: 'success',
+              text: 'Cadence Web dibuka di Chrome untuk sinkronisasi otomatis Lagu Disukai & Playlist YouTube ke Akun Cloud kamu.',
+            }
+          : {
+              kind: 'error',
+              text: 'Gagal membuka browser eksternal. Buka https://cadence-two-blond.vercel.app/?yt_sync=1 di Chrome.',
+            }
+      );
+      return;
+    }
+    const existingSess = readYouTubeOAuthSession();
+    if (existingSess) {
+      await handleSyncAllYouTubeLibrary(existingSess).catch(() => {});
+      return;
+    }
+    const clientId = getSavedGoogleClientId();
+    if (!clientId) {
+      setYtSyncBanner({
+        kind: 'error',
+        text: 'Konfigurasi Google OAuth Client ID tidak ditemukan.',
+      });
+      return;
+    }
+    try {
+      const sess = await connectYouTubeWithOAuth(clientId, cloudUserRef.current?.email);
+      await handleSyncAllYouTubeLibrary(sess);
+    } catch (err) {
+      setYtSyncBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menghubungkan akun YouTube.',
+      });
+    }
+  }, [handleSyncAllYouTubeLibrary]);
+
   // Handle Google YouTube OAuth redirect return (#access_token=...) & ?yt_sync=1 launch from Android APK
   const handledYtRedirectRef = useRef(false);
   useEffect(() => {
@@ -892,7 +968,12 @@ export function App() {
         if (existingSession) {
           void handleSyncAllYouTubeLibrary(existingSession).catch(() => {});
         } else {
-          setShowAccountModal(true);
+          const clientId = getSavedGoogleClientId();
+          if (clientId && !isAndroidNative()) {
+            startYouTubeOAuthRedirect(clientId, cloudUserRef.current?.email);
+          } else {
+            setShowAccountModal(true);
+          }
         }
       }
     });
@@ -1217,6 +1298,49 @@ export function App() {
     }, 1800);
   };
 
+  const stepLibraryTrack = useCallback(
+    (delta: 1 | -1) => {
+      const playable = songs.filter((s) => !s.videoId.startsWith('demo_'));
+      if (playable.length <= 1 || !activeSongRef.current) return;
+      const curIdx = playable.findIndex((s) => s.id === activeSongRef.current?.id);
+      const nextIdx =
+        curIdx >= 0 ? (curIdx + delta + playable.length) % playable.length : 0;
+      const nextSong = playable[nextIdx];
+      if (!nextSong) return;
+
+      setActiveSong(nextSong);
+      player.loadVideo(nextSong.videoId, true, true);
+      void (async () => {
+        const lang =
+          nextSong.language === 'ja' ||
+          detectLyricLanguage(nextSong.rawLyrics, nextSong.title) === 'ja'
+            ? 'ja'
+            : 'zh';
+        await ensureDictReady(lang);
+        const adapter = getLanguageAdapter(lang);
+        const updated: Song = {
+          ...nextSong,
+          language: lang,
+          lines: retokenizeLines(nextSong.lines, (t) => adapter.tokenize(t)),
+          lastOpenedAt: Date.now(),
+        };
+        await saveSong(updated);
+        setActiveSong((curr) => (curr?.id === updated.id ? updated : curr));
+        await reloadAllData();
+        void ensureSongTranslated(updated);
+        void fetchLyricsForSongIfMissing(updated);
+      })();
+    },
+    [songs, player, ensureDictReady, reloadAllData, ensureSongTranslated, fetchLyricsForSongIfMissing]
+  );
+
+  const playableLibraryCount = useMemo(
+    () => songs.filter((s) => !s.videoId.startsWith('demo_')).length,
+    [songs]
+  );
+  const mediaCanPrev = activePlaylist ? canPlaylistPrev : playableLibraryCount > 1;
+  const mediaCanNext = activePlaylist ? canPlaylistNext : playableLibraryCount > 1;
+
   useMediaSession({
     song: activeSong,
     videoId: player.videoId,
@@ -1224,23 +1348,33 @@ export function App() {
     currentTime: player.currentTime,
     duration: player.duration,
     playbackRate: player.playbackRate,
-    canPrev: canPlaylistPrev,
-    canNext: canPlaylistNext,
+    isFavorite: Boolean(activeSong?.isFavorite),
+    repeatEnabled: playlistRepeat,
+    canPrev: mediaCanPrev,
+    canNext: mediaCanNext,
     onPlay: player.play,
     onPause: player.pause,
     onSeekTo: player.seekTo,
-    onPrev:
-      canPlaylistPrev && activePlaylist
+    onPrev: activePlaylist
+      ? canPlaylistPrev
         ? () => {
             advancePlaylistTrack(-1, false, false);
           }
+        : undefined
+      : playableLibraryCount > 1
+        ? () => stepLibraryTrack(-1)
         : undefined,
-    onNext:
-      canPlaylistNext && activePlaylist
+    onNext: activePlaylist
+      ? canPlaylistNext
         ? () => {
             advancePlaylistTrack(1, false, false);
           }
+        : undefined
+      : playableLibraryCount > 1
+        ? () => stepLibraryTrack(1)
         : undefined,
+    onToggleFavorite: activeSong ? () => void handleToggleFavorite(activeSong.id) : undefined,
+    onToggleRepeat: () => setPlaylistRepeat((v) => !v),
   });
 
   // Auto-refine LRCLIB match once real YouTube video duration becomes known (fixes wrong MV/cut timestamps)
@@ -1854,16 +1988,9 @@ export function App() {
                 void refreshLocalGuestCount();
                 setShowAccountModal(true);
               }}
+              isCloudSignedIn={Boolean(cloudUser)}
               ytSyncing={Boolean(ytSyncProgress)}
-              onSyncYouTubeLibrary={() => {
-                const sess = readYouTubeOAuthSession();
-                if (sess) {
-                  void handleSyncAllYouTubeLibrary(sess).catch(() => {});
-                } else {
-                  void refreshLocalGuestCount();
-                  setShowAccountModal(true);
-                }
-              }}
+              onSyncYouTubeLibrary={() => void handleQuickSyncYouTube()}
               onToggleFavorite={handleToggleFavorite}
               onSaveToPlaylist={(s) => setPlaylistTargetSong(s)}
               onDeleteSong={async (id) => {
@@ -1916,15 +2043,7 @@ export function App() {
                 scheduleCloudSync();
               }}
               ytSyncing={Boolean(ytSyncProgress)}
-              onSyncYouTubeLibrary={() => {
-                const sess = readYouTubeOAuthSession();
-                if (sess) {
-                  void handleSyncAllYouTubeLibrary(sess).catch(() => {});
-                } else {
-                  void refreshLocalGuestCount();
-                  setShowAccountModal(true);
-                }
-              }}
+              onSyncYouTubeLibrary={() => void handleQuickSyncYouTube()}
             />
           )}
 
@@ -2158,51 +2277,6 @@ export function App() {
           onManualSync={() => runCloudSync()}
           onMigrateLocalToCloud={handleMigrateLocalToCloud}
           onAccountChanged={handleAccountChanged}
-          ytSyncProgress={ytSyncProgress}
-          onSyncAllYouTubeLibrary={handleSyncAllYouTubeLibrary}
-          onImportYouTubeTracks={async (playlistTitle: string, tracks: YouTubeTrackCandidate[]) => {
-            const currentSongs = await listRecentSongs(500);
-            const songIds: string[] = [];
-            const now = Date.now();
-            for (const tr of tracks) {
-              const existing =
-                (await getSongByVideoId(tr.videoId)) ??
-                findMatchingExistingSong(currentSongs, {
-                  videoId: tr.videoId,
-                  title: tr.title,
-                  artist: tr.artist,
-                });
-              if (existing) {
-                if (!songIds.includes(existing.id)) songIds.push(existing.id);
-                continue;
-              }
-              const song: Song = {
-                id: `song_${tr.videoId}`,
-                videoId: tr.videoId,
-                title: tr.title,
-                artist: tr.artist,
-                thumbnailUrl: tr.thumbnailUrl,
-                language: detectLyricLanguage('', tr.title),
-                syncLevel: 'unsynced',
-                rawLyrics: '',
-                lines: [],
-                createdAt: now,
-                lastOpenedAt: now,
-              };
-              await saveSong(song);
-              currentSongs.push(song);
-              songIds.push(song.id);
-            }
-            if (songIds.length > 0) {
-              const created = await createPlaylist(playlistTitle);
-              const updatedPl: Playlist = { ...created, songIds, updatedAt: Date.now() };
-              await savePlaylist(updatedPl);
-              setImportedPlaylistFocusId(updatedPl.id);
-              await reloadAllData();
-              scheduleCloudSync();
-            }
-            return songIds.length;
-          }}
           onClose={() => setShowAccountModal(false)}
         />
       )}
