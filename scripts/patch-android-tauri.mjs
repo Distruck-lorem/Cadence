@@ -1144,11 +1144,14 @@ const appGradlePath = path.resolve('src-tauri/gen/android/app/build.gradle.kts')
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
   if (!gradle.includes('CadenceRustWebViewKeepAlivePatch')) {
+    if (!gradle.includes('import java.io.File')) {
+      gradle = 'import java.io.File\n' + gradle;
+    }
     const gradleHook = `
 // CadenceRustWebViewKeepAlivePatch: patch generated RustWebView.kt right after rustBuild* and before compile*Kotlin
 val cadenceAndroidRootPath = rootProject.projectDir.absolutePath
 fun patchCadenceRustWebViewFiles(rootPath: String, requireFound: Boolean) {
-    val rootDir = java.io.File(rootPath)
+    val rootDir = File(rootPath)
     val rwvFiles = rootDir.walkTopDown()
         .onEnter { dir ->
             val n = dir.name
