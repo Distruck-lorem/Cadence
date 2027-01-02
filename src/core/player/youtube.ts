@@ -245,6 +245,7 @@ export interface YTPlayerInstance {
   getVolume(): number;
   mute(): void;
   unMute(): void;
+  isMuted?(): boolean;
   loadVideoById(videoId: string, startSeconds?: number): void;
   cueVideoById(videoId: string, startSeconds?: number): void;
   cuePlaylist?(

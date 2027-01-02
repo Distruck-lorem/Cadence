@@ -1119,6 +1119,13 @@ export function App() {
     if (initialMediaMode) {
       setStudioMediaMode(initialMediaMode);
     }
+    // Start YouTube playback synchronously inside the user's tap gesture so Android WebView
+    // and mobile browsers always allow immediate unmuted audio playback.
+    const vid = song.videoId.startsWith('demo_') ? null : song.videoId;
+    setActiveSong(song);
+    player.loadVideo(vid, Boolean(vid));
+    goToRoute('studio');
+
     await ensureDictReady(lang);
     const adapter = getLanguageAdapter(lang);
     const updated: Song = {
@@ -1128,9 +1135,7 @@ export function App() {
       lastOpenedAt: Date.now(),
     };
     await saveSong(updated);
-    setActiveSong(updated);
-    player.loadVideo(updated.videoId.startsWith('demo_') ? null : updated.videoId, true);
-    goToRoute('studio');
+    setActiveSong((curr) => (curr?.id === updated.id ? updated : curr));
     await reloadAllData();
     void ensureSongTranslated(updated);
     void fetchLyricsForSongIfMissing(updated);

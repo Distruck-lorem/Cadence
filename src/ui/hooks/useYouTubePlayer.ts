@@ -73,6 +73,7 @@ export function useYouTubePlayer(options?: {
   const lastYtTimeRef = useRef(0);
   const lastSyncPerfRef = useRef(0);
   const lastEmittedTimeRef = useRef(-1);
+  const lastUnmuteCheckRef = useRef(0);
   const clockTrackerRef = useRef<PlaybackClockTracker>(createPlaybackClockTracker(0, 0));
   const [volume, setVolumeState] = useState(100);
   const volumeRef = useRef(100);
@@ -96,6 +97,12 @@ export function useYouTubePlayer(options?: {
     endedEmittedRef.current = false;
     stopTts();
     applyPlayerAudio(target, volumeRef.current);
+    // Re-apply unMute once more after 350ms to catch Android WebView's async audio-track attach
+    window.setTimeout(() => {
+      if (playerRef.current === target && isPlayingRef.current && volumeRef.current > 0) {
+        applyPlayerAudio(target, volumeRef.current);
+      }
+    }, 350);
     try {
       const dur = target.getDuration();
       if (typeof dur === 'number' && dur > 0) {
@@ -139,6 +146,21 @@ export function useYouTubePlayer(options?: {
 
         if (!wasPlaying && resolved.isPlaying) {
           handlePlayingEdge(target);
+        } else if (
+          resolved.isPlaying &&
+          volumeRef.current > 0 &&
+          now - lastUnmuteCheckRef.current >= 1000
+        ) {
+          lastUnmuteCheckRef.current = now;
+          try {
+            const muted = target.isMuted?.() === true;
+            const vol = typeof target.getVolume === 'function' ? target.getVolume() : volumeRef.current;
+            if (muted || vol === 0) {
+              applyPlayerAudio(target, volumeRef.current);
+            }
+          } catch {
+            // ignore
+          }
         }
 
         if (typeof ytTime === 'number' && !Number.isNaN(ytTime)) {
@@ -666,36 +688,47 @@ export function useYouTubePlayer(options?: {
   // Keep audio playing seamlessly in background when screen turns off or user switches apps
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    let resumeTimer: number | null = null;
-    const onVisibilityChange = () => {
-      if (resumeTimer !== null) {
-        window.clearTimeout(resumeTimer);
-        resumeTimer = null;
+    let resumeTimer1: number | null = null;
+    let resumeTimer2: number | null = null;
+    const clearTimers = () => {
+      if (resumeTimer1 !== null) {
+        window.clearTimeout(resumeTimer1);
+        resumeTimer1 = null;
       }
+      if (resumeTimer2 !== null) {
+        window.clearTimeout(resumeTimer2);
+        resumeTimer2 = null;
+      }
+    };
+    const attemptBackgroundResume = () => {
+      if (!document.hidden || !playerRef.current) return;
+      if (pendingIntentRef.current?.target === 'pause') return;
+      try {
+        const state = playerRef.current.getPlayerState?.();
+        if (state === YT_PLAYER_STATE.PAUSED || state === YT_PLAYER_STATE.CUED) {
+          applyPlayerAudio(playerRef.current, volumeRef.current);
+          playerRef.current.playVideo();
+        } else if (state === YT_PLAYER_STATE.PLAYING && volumeRef.current > 0) {
+          applyPlayerAudio(playerRef.current, volumeRef.current);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    const onVisibilityChange = () => {
+      clearTimers();
       if (!document.hidden) return;
       const wasPlaying =
         isPlayingRef.current || pendingIntentRef.current?.target === 'play';
       if (!wasPlaying || !playerRef.current) return;
 
-      resumeTimer = window.setTimeout(() => {
-        resumeTimer = null;
-        if (!document.hidden || !playerRef.current) return;
-        if (pendingIntentRef.current?.target === 'pause') return;
-        try {
-          const state = playerRef.current.getPlayerState?.();
-          if (state === YT_PLAYER_STATE.PAUSED || state === YT_PLAYER_STATE.CUED) {
-            applyPlayerAudio(playerRef.current, volumeRef.current);
-            playerRef.current.playVideo();
-          }
-        } catch {
-          // ignore
-        }
-      }, 280);
+      resumeTimer1 = window.setTimeout(attemptBackgroundResume, 180);
+      resumeTimer2 = window.setTimeout(attemptBackgroundResume, 650);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (resumeTimer !== null) window.clearTimeout(resumeTimer);
+      clearTimers();
     };
   }, []);
 

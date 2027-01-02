@@ -643,7 +643,51 @@ class CadenceMediaService : Service() {
 fs.writeFileSync(mediaServicePath, mediaServiceCode, 'utf8');
 console.log(`[patch-android-tauri] Wrote ${mediaServicePath}`);
 
-// 4. Patch MainActivity.kt (OLED safe-area insets + background WebView audio keep-alive + full MediaSession JS bridge)
+// 4. Patch RustWebView.kt so WryActivity.onPause() & background window hiding never kill HTML5/YouTube audio
+const rustWebViewPath = findFileRecursive(path.join(androidMainDir, 'java'), 'RustWebView.kt');
+if (rustWebViewPath) {
+  let rwv = fs.readFileSync(rustWebViewPath, 'utf8');
+  if (!rwv.includes('keepAliveForBackgroundAudio')) {
+    const keepAliveExtension = `
+    @Volatile
+    var keepAliveForBackgroundAudio: Boolean = false
+
+    override fun onPause() {
+        if (keepAliveForBackgroundAudio) {
+            return
+        }
+        super.onPause()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {
+            super.onWindowVisibilityChanged(android.view.View.VISIBLE)
+            return
+        }
+        super.onWindowVisibilityChanged(visibility)
+    }
+
+    override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) {
+        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {
+            super.onVisibilityChanged(changedView, android.view.View.VISIBLE)
+            return
+        }
+        super.onVisibilityChanged(changedView, visibility)
+    }
+}
+`;
+    const lastBrace = rwv.lastIndexOf('}');
+    if (lastBrace !== -1) {
+      rwv = rwv.slice(0, lastBrace) + keepAliveExtension;
+      fs.writeFileSync(rustWebViewPath, rwv, 'utf8');
+      console.log(`[patch-android-tauri] Patched ${rustWebViewPath} with background audio keep-alive`);
+    }
+  }
+} else {
+  console.warn('[patch-android-tauri] RustWebView.kt not found; background WebView override skipped');
+}
+
+// 5. Patch MainActivity.kt (OLED safe-area insets + background WebView audio keep-alive + full MediaSession JS bridge)
 const patchedMainActivity = `package ${pkgName}
 
 import android.Manifest
@@ -653,12 +697,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -827,6 +873,14 @@ class MainActivity : TauriActivity() {
         "window.__cadenceMediaControl && window.__cadenceMediaControl('$safeCmd');"
       }
       runOnUiThread {
+        if (safeCmd == "play" || safeCmd == "toggle") {
+          (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = true
+          try {
+            cadenceWebView?.onResume()
+            cadenceWebView?.resumeTimers()
+          } catch (_: Exception) {
+          }
+        }
         cadenceWebView?.evaluateJavascript(js, null)
       }
     }
@@ -846,9 +900,12 @@ class MainActivity : TauriActivity() {
     canPrev: Boolean,
     canNext: Boolean
   ) {
-    isMediaPlaying = active && playing
+    val shouldKeepAlive = active && playing
+    isMediaPlaying = shouldKeepAlive
+    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = shouldKeepAlive
     runOnUiThread {
       try {
+        (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = shouldKeepAlive
         if (!active) {
           if (mediaServiceRunning) {
             stopService(Intent(this, CadenceMediaService::class.java))
@@ -893,8 +950,10 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     cadenceWebView = webView
+    (webView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaPlaying
     try {
       webView.settings.mediaPlaybackRequiresUserGesture = false
+      webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
       val cookies = CookieManager.getInstance()
       cookies.setAcceptCookie(true)
       cookies.setAcceptThirdPartyCookies(webView, true)
@@ -905,6 +964,7 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    volumeControlStream = AudioManager.STREAM_MUSIC
 
     val oledBlack = Color.parseColor("#08080A")
     WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -974,11 +1034,21 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onPause() {
+    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaPlaying
     super.onPause()
-    // WryActivity calls mWebView.onPause() which halts audio; keep WebView alive when music is playing!
     if (isMediaPlaying) {
       try {
-        cadenceWebView?.onResume()
+        cadenceWebView?.resumeTimers()
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  override fun onStop() {
+    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaPlaying
+    super.onStop()
+    if (isMediaPlaying) {
+      try {
         cadenceWebView?.resumeTimers()
       } catch (_: Exception) {
       }
@@ -986,6 +1056,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = false
     if (mediaReceiverRegistered) {
       try {
         unregisterReceiver(mediaControlReceiver)
