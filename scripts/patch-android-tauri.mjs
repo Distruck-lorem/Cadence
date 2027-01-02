@@ -643,51 +643,7 @@ class CadenceMediaService : Service() {
 fs.writeFileSync(mediaServicePath, mediaServiceCode, 'utf8');
 console.log(`[patch-android-tauri] Wrote ${mediaServicePath}`);
 
-// 4. Patch RustWebView.kt so WryActivity.onPause() & background window hiding never kill HTML5/YouTube audio
-const rustWebViewPath = findFileRecursive(path.join(androidMainDir, 'java'), 'RustWebView.kt');
-if (rustWebViewPath) {
-  let rwv = fs.readFileSync(rustWebViewPath, 'utf8');
-  if (!rwv.includes('keepAliveForBackgroundAudio')) {
-    const keepAliveExtension = `
-    @Volatile
-    var keepAliveForBackgroundAudio: Boolean = false
-
-    override fun onPause() {
-        if (keepAliveForBackgroundAudio) {
-            return
-        }
-        super.onPause()
-    }
-
-    override fun onWindowVisibilityChanged(visibility: Int) {
-        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {
-            super.onWindowVisibilityChanged(android.view.View.VISIBLE)
-            return
-        }
-        super.onWindowVisibilityChanged(visibility)
-    }
-
-    override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) {
-        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {
-            super.onVisibilityChanged(changedView, android.view.View.VISIBLE)
-            return
-        }
-        super.onVisibilityChanged(changedView, visibility)
-    }
-}
-`;
-    const lastBrace = rwv.lastIndexOf('}');
-    if (lastBrace !== -1) {
-      rwv = rwv.slice(0, lastBrace) + keepAliveExtension;
-      fs.writeFileSync(rustWebViewPath, rwv, 'utf8');
-      console.log(`[patch-android-tauri] Patched ${rustWebViewPath} with background audio keep-alive`);
-    }
-  }
-} else {
-  console.warn('[patch-android-tauri] RustWebView.kt not found; background WebView override skipped');
-}
-
-// 5. Patch MainActivity.kt (OLED safe-area insets + background WebView audio keep-alive + full MediaSession JS bridge)
+// 4. Patch MainActivity.kt (OLED safe-area insets + background WebView audio keep-alive via WRY_RUSTWEBVIEW_CLASS_EXTENSION + full MediaSession JS bridge)
 const patchedMainActivity = `package ${pkgName}
 
 import android.Manifest

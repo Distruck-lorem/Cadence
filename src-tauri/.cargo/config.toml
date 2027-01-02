@@ -1,0 +1,28 @@
+[env]
+WRY_RUSTWEBVIEW_CLASS_EXTENSION = """
+    @Volatile
+    var keepAliveForBackgroundAudio: Boolean = false
+
+    override fun onPause() {
+        if (keepAliveForBackgroundAudio) {
+            return
+        }
+        super.onPause()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {
+            super.onWindowVisibilityChanged(android.view.View.VISIBLE)
+            return
+        }
+        super.onWindowVisibilityChanged(visibility)
+    }
+
+    override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) {
+        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {
+            super.onVisibilityChanged(changedView, android.view.View.VISIBLE)
+            return
+        }
+        super.onVisibilityChanged(changedView, visibility)
+    }
+"""
