@@ -1139,6 +1139,89 @@ if (fs.existsSync(generatedAndroidIconsDir)) {
   console.log(`[patch-android-tauri] Copied ${copied} Android icon files into ${resDir}`);
 }
 
+// 8. Hook app/build.gradle.kts so generated RustWebView.kt is deterministically patched right after rustBuild* and before compile*Kotlin
+const appGradlePath = path.resolve('src-tauri/gen/android/app/build.gradle.kts');
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('CadenceRustWebViewKeepAlivePatch')) {
+    const gradleHook = `
+// CadenceRustWebViewKeepAlivePatch: patch generated RustWebView.kt right after rustBuild* and before compile*Kotlin
+val cadenceAndroidRootPath = rootProject.projectDir.absolutePath
+fun patchCadenceRustWebViewFiles(rootPath: String, requireFound: Boolean) {
+    val rootDir = java.io.File(rootPath)
+    val rwvFiles = rootDir.walkTopDown()
+        .onEnter { dir ->
+            val n = dir.name
+            n != ".gradle" && n != "intermediates" && n != "tmp" && n != "outputs"
+        }
+        .filter { it.isFile && it.name == "RustWebView.kt" }
+        .toList()
+    if (rwvFiles.isEmpty()) {
+        if (requireFound) {
+            throw org.gradle.api.GradleException("[Cadence] RustWebView.kt not found under " + rootPath)
+        }
+        return
+    }
+    val patchBody = listOf(
+        "",
+        "    @Volatile",
+        "    var keepAliveForBackgroundAudio: Boolean = false",
+        "",
+        "    override fun onPause() {",
+        "        if (keepAliveForBackgroundAudio) {",
+        "            return",
+        "        }",
+        "        super.onPause()",
+        "    }",
+        "",
+        "    override fun onWindowVisibilityChanged(visibility: Int) {",
+        "        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {",
+        "            super.onWindowVisibilityChanged(android.view.View.VISIBLE)",
+        "            return",
+        "        }",
+        "        super.onWindowVisibilityChanged(visibility)",
+        "    }",
+        "",
+        "    override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) {",
+        "        if (keepAliveForBackgroundAudio && visibility != android.view.View.VISIBLE) {",
+        "            super.onVisibilityChanged(changedView, android.view.View.VISIBLE)",
+        "            return",
+        "        }",
+        "        super.onVisibilityChanged(changedView, visibility)",
+        "    }",
+        "}",
+        ""
+    ).joinToString("\\n")
+    for (rwvFile in rwvFiles) {
+        val content = rwvFile.readText()
+        if (!content.contains("keepAliveForBackgroundAudio")) {
+            val lastBrace = content.lastIndexOf('}')
+            if (lastBrace != -1) {
+                rwvFile.writeText(content.substring(0, lastBrace) + patchBody)
+                println("[Cadence] Patched RustWebView.kt at " + rwvFile.absolutePath)
+            }
+        }
+    }
+}
+tasks.matching { it.name.startsWith("rustBuild") }.configureEach {
+    doLast {
+        patchCadenceRustWebViewFiles(cadenceAndroidRootPath, false)
+    }
+}
+tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") && !it.name.contains("Test") }.configureEach {
+    doFirst {
+        patchCadenceRustWebViewFiles(cadenceAndroidRootPath, true)
+    }
+}
+`;
+    gradle = gradle.trimEnd() + '\n' + gradleHook;
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log(`[patch-android-tauri] Patched ${appGradlePath} with pre-Kotlin RustWebView hook`);
+  }
+} else {
+  console.warn(`[patch-android-tauri] Missing ${appGradlePath}`);
+}
+
 // 9. Verify launcher icon files exist in mipmap-xxxhdpi
 const verifyIcon = path.join(resDir, 'mipmap-xxxhdpi', 'ic_launcher.png');
 if (!fs.existsSync(verifyIcon)) {
