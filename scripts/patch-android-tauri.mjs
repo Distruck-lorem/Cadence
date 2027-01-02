@@ -150,6 +150,10 @@ class CadenceMediaService : Service() {
     const val EXTRA_CAN_NEXT = "canNext"
     const val EXTRA_COMMAND = "command"
     const val EXTRA_SEEK_MS = "seekMs"
+
+    // Direct in-process listener so Android 14+ background broadcast deferral never drops media controls
+    @Volatile
+    var controlListener: ((command: String, seekMs: Long) -> Unit)? = null
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -158,6 +162,21 @@ class CadenceMediaService : Service() {
     super.onCreate()
     ensureChannel()
     initMediaSession()
+  }
+
+  private fun handlePlayCommand() {
+    // Enter foreground immediately inside system-exempt MediaSession/Service callback (Android 12+ safe)
+    curPlaying = true
+    updatePlaybackState()
+    publishNotification()
+    dispatchControl("play")
+  }
+
+  private fun handlePauseCommand() {
+    curPlaying = false
+    updatePlaybackState()
+    publishNotification()
+    dispatchControl("pause")
   }
 
   private fun initMediaSession() {
@@ -171,18 +190,11 @@ class CadenceMediaService : Service() {
     session.setSessionActivity(openAppPendingIntent())
     session.setCallback(object : MediaSession.Callback() {
       override fun onPlay() {
-        // Enter foreground immediately inside system-exempt MediaSession callback (Android 12+ safe)
-        curPlaying = true
-        updatePlaybackState()
-        publishNotification()
-        dispatchControl("play")
+        handlePlayCommand()
       }
 
       override fun onPause() {
-        curPlaying = false
-        updatePlaybackState()
-        publishNotification()
-        dispatchControl("pause")
+        handlePauseCommand()
       }
 
       override fun onSkipToNext() {
@@ -194,7 +206,7 @@ class CadenceMediaService : Service() {
       }
 
       override fun onStop() {
-        dispatchControl("pause")
+        handlePauseCommand()
       }
 
       override fun onSeekTo(pos: Long) {
@@ -217,25 +229,42 @@ class CadenceMediaService : Service() {
           }
         }
       }
-    })
+    }, mainHandler)
     mediaSession = session
   }
 
   private fun dispatchControl(command: String, seekMs: Long = -1L) {
-    val ctrlIntent = Intent(ACTION_CONTROL).apply {
-      setPackage(packageName)
-      putExtra(EXTRA_COMMAND, command)
-      if (seekMs >= 0L) {
-        putExtra(EXTRA_SEEK_MS, seekMs)
+    mainHandler.post {
+      try {
+        controlListener?.invoke(command, seekMs)
+      } catch (_: Exception) {
       }
     }
-    sendBroadcast(ctrlIntent)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_STOP) {
       stopPlaybackService()
       return START_NOT_STICKY
+    }
+
+    if (intent?.action == ACTION_CONTROL) {
+      val cmd = intent.getStringExtra(EXTRA_COMMAND) ?: return if (curPlaying) START_STICKY else START_NOT_STICKY
+      when (cmd) {
+        "play" -> handlePlayCommand()
+        "pause" -> handlePauseCommand()
+        "toggle" -> if (curPlaying) handlePauseCommand() else handlePlayCommand()
+        "next", "prev", "favorite", "repeat" -> dispatchControl(cmd)
+        "seek" -> {
+          val pos = intent.getLongExtra(EXTRA_SEEK_MS, -1L)
+          if (pos >= 0L) {
+            curPositionMs = pos
+            updatePlaybackState()
+            dispatchControl("seek", pos)
+          }
+        }
+      }
+      return if (curPlaying) START_STICKY else START_NOT_STICKY
     }
 
     val nextTitle = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: curTitle
@@ -554,12 +583,12 @@ class CadenceMediaService : Service() {
   }
 
   private fun controlPendingIntent(command: String, reqCode: Int): PendingIntent {
-    val ctrlIntent = Intent(ACTION_CONTROL).apply {
-      setPackage(packageName)
+    val ctrlIntent = Intent(this, CadenceMediaService::class.java).apply {
+      action = ACTION_CONTROL
       putExtra(EXTRA_COMMAND, command)
     }
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    return PendingIntent.getBroadcast(this, reqCode, ctrlIntent, flags)
+    return PendingIntent.getService(this, reqCode, ctrlIntent, flags)
   }
 
   private fun buildMediaAction(iconRes: Int, label: String, command: String, reqCode: Int): Notification.Action {
@@ -647,10 +676,7 @@ console.log(`[patch-android-tauri] Wrote ${mediaServicePath}`);
 const patchedMainActivity = `package ${pkgName}
 
 import android.Manifest
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioManager
@@ -753,10 +779,11 @@ private class CadenceAndroidBridge(private val activity: MainActivity) {
 
 class MainActivity : TauriActivity() {
   @Volatile
+  private var isMediaActive: Boolean = false
+  @Volatile
   private var isMediaPlaying: Boolean = false
   private var mediaServiceRunning: Boolean = false
   private var cadenceWebView: WebView? = null
-  private var mediaReceiverRegistered: Boolean = false
   @Volatile
   private var pendingAuthCallbackUrl: String? = null
 
@@ -814,31 +841,27 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private val mediaControlReceiver = object : BroadcastReceiver() {
-    override fun onReceive(context: Context?, intent: Intent?) {
-      val cmd = intent?.getStringExtra(CadenceMediaService.EXTRA_COMMAND) ?: return
-      val safeCmd = when (cmd) {
-        "toggle", "play", "pause", "next", "prev", "seek", "favorite", "repeat" -> cmd
-        else -> return
-      }
-      val seekMs = intent.getLongExtra(CadenceMediaService.EXTRA_SEEK_MS, -1L)
-      val js = if (safeCmd == "seek" && seekMs >= 0L) {
-        val seekSec = seekMs / 1000.0
-        "window.__cadenceMediaControl && window.__cadenceMediaControl('seek', $seekSec);"
-      } else {
-        "window.__cadenceMediaControl && window.__cadenceMediaControl('$safeCmd');"
-      }
-      runOnUiThread {
-        if (safeCmd == "play" || safeCmd == "toggle") {
-          (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = true
-          try {
-            cadenceWebView?.onResume()
-            cadenceWebView?.resumeTimers()
-          } catch (_: Exception) {
-          }
+  private fun dispatchMediaControlToWebView(cmd: String, seekMs: Long) {
+    val safeCmd = when (cmd) {
+      "toggle", "play", "pause", "next", "prev", "seek", "favorite", "repeat" -> cmd
+      else -> return
+    }
+    val js = if (safeCmd == "seek" && seekMs >= 0L) {
+      val seekSec = seekMs / 1000.0
+      "window.__cadenceMediaControl && window.__cadenceMediaControl('seek', $seekSec);"
+    } else {
+      "window.__cadenceMediaControl && window.__cadenceMediaControl('$safeCmd');"
+    }
+    runOnUiThread {
+      if (isMediaActive || safeCmd == "play" || safeCmd == "toggle") {
+        (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = true
+        try {
+          cadenceWebView?.onResume()
+          cadenceWebView?.resumeTimers()
+        } catch (_: Exception) {
         }
-        cadenceWebView?.evaluateJavascript(js, null)
       }
+      cadenceWebView?.evaluateJavascript(js, null)
     }
   }
 
@@ -856,12 +879,12 @@ class MainActivity : TauriActivity() {
     canPrev: Boolean,
     canNext: Boolean
   ) {
-    val shouldKeepAlive = active && playing
-    isMediaPlaying = shouldKeepAlive
-    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = shouldKeepAlive
+    isMediaActive = active
+    isMediaPlaying = active && playing
+    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = active
     runOnUiThread {
       try {
-        (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = shouldKeepAlive
+        (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = active
         if (!active) {
           if (mediaServiceRunning) {
             stopService(Intent(this, CadenceMediaService::class.java))
@@ -906,7 +929,10 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     cadenceWebView = webView
-    (webView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaPlaying
+    (webView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaActive
+    CadenceMediaService.controlListener = { cmd, seekMs ->
+      dispatchMediaControlToWebView(cmd, seekMs)
+    }
     try {
       webView.settings.mediaPlaybackRequiresUserGesture = false
       webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -969,15 +995,8 @@ class MainActivity : TauriActivity() {
       }
     }
 
-    try {
-      ContextCompat.registerReceiver(
-        this,
-        mediaControlReceiver,
-        IntentFilter(CadenceMediaService.ACTION_CONTROL),
-        ContextCompat.RECEIVER_NOT_EXPORTED
-      )
-      mediaReceiverRegistered = true
-    } catch (_: Exception) {
+    CadenceMediaService.controlListener = { cmd, seekMs ->
+      dispatchMediaControlToWebView(cmd, seekMs)
     }
 
     handleIncomingAuthIntent(intent)
@@ -990,9 +1009,9 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onPause() {
-    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaPlaying
+    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaActive
     super.onPause()
-    if (isMediaPlaying) {
+    if (isMediaActive) {
       try {
         cadenceWebView?.resumeTimers()
       } catch (_: Exception) {
@@ -1001,9 +1020,9 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onStop() {
-    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaPlaying
+    (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = isMediaActive
     super.onStop()
-    if (isMediaPlaying) {
+    if (isMediaActive) {
       try {
         cadenceWebView?.resumeTimers()
       } catch (_: Exception) {
@@ -1012,14 +1031,8 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    CadenceMediaService.controlListener = null
     (cadenceWebView as? RustWebView)?.keepAliveForBackgroundAudio = false
-    if (mediaReceiverRegistered) {
-      try {
-        unregisterReceiver(mediaControlReceiver)
-      } catch (_: Exception) {
-      }
-      mediaReceiverRegistered = false
-    }
     try {
       stopService(Intent(this, CadenceMediaService::class.java))
       mediaServiceRunning = false
