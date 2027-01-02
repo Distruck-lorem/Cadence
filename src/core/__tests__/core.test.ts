@@ -1646,3 +1646,19 @@ describe('M22: YouTube Data API v3 Playlist & Track Parsers', () => {
     ).toEqual(['song_new', 'song_a', 'song_old']);
   });
 });
+
+describe('M23: Chinese YouTube Lyrics Channel & Bracket Title Cleaning', () => {
+  it('strips Chinese record-label channels and extracts quoted song titles cleanly', () => {
+    const cleaned = cleanYouTubeTitleForLyrics(
+      '周杰倫 Jay Chou【晴天】Official MV',
+      '杰威爾音樂 JVR Music'
+    );
+    expect(cleaned.title).toBe('晴天');
+    expect(cleaned.artist).toContain('周杰倫');
+    expect(cleaned.artist.toLowerCase()).not.toContain('jvr');
+
+    const genericChannel = cleanYouTubeTitleForLyrics('保留', 'YouTube');
+    expect(genericChannel.title).toBe('保留');
+    expect(genericChannel.artist).toBe('');
+  });
+});

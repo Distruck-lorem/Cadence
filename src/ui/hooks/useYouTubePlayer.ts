@@ -663,6 +663,42 @@ export function useYouTubePlayer(options?: {
     setReloadNonce((n) => n + 1);
   }, [destroyPlayer]);
 
+  // Keep audio playing seamlessly in background when screen turns off or user switches apps
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    let resumeTimer: number | null = null;
+    const onVisibilityChange = () => {
+      if (resumeTimer !== null) {
+        window.clearTimeout(resumeTimer);
+        resumeTimer = null;
+      }
+      if (!document.hidden) return;
+      const wasPlaying =
+        isPlayingRef.current || pendingIntentRef.current?.target === 'play';
+      if (!wasPlaying || !playerRef.current) return;
+
+      resumeTimer = window.setTimeout(() => {
+        resumeTimer = null;
+        if (!document.hidden || !playerRef.current) return;
+        if (pendingIntentRef.current?.target === 'pause') return;
+        try {
+          const state = playerRef.current.getPlayerState?.();
+          if (state === YT_PLAYER_STATE.PAUSED || state === YT_PLAYER_STATE.CUED) {
+            applyPlayerAudio(playerRef.current, volumeRef.current);
+            playerRef.current.playVideo();
+          }
+        } catch {
+          // ignore
+        }
+      }, 280);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (resumeTimer !== null) window.clearTimeout(resumeTimer);
+    };
+  }, []);
+
   return {
     containerRef,
     videoId,

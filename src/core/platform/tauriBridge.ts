@@ -6,12 +6,14 @@ interface TauriInternals {
 
 interface CadenceAndroidBridge {
   openExternalUrl: (url: string) => boolean;
+  setMediaPlaybackState?: (playing: boolean, title: string, artist: string) => void;
 }
 
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
     CadenceAndroid?: CadenceAndroidBridge;
+    __cadenceMediaControl?: (command: 'toggle' | 'play' | 'pause' | 'next' | 'prev') => void;
   }
 }
 
@@ -31,6 +33,19 @@ export function isAndroidNative(): boolean {
   if (typeof window === 'undefined') return false;
   if (typeof window.CadenceAndroid?.openExternalUrl === 'function') return true;
   return isTauriRuntime() && /android/i.test(window.navigator?.userAgent ?? '');
+}
+
+export function setAndroidMediaPlaybackState(
+  playing: boolean,
+  title: string,
+  artist: string
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.CadenceAndroid?.setMediaPlaybackState?.(playing, title, artist);
+  } catch {
+    // ignore outside Android Tauri runtime
+  }
 }
 
 export function openExternalUrlNative(url: string): boolean {

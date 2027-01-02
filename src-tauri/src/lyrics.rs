@@ -53,9 +53,23 @@ pub fn is_credit_line(text: &str) -> bool {
         "作词", "作詞", "作曲", "编曲", "編曲", "制作人", "製作人", "混音", "母带", "母帶",
         "录音", "錄音", "吉他", "贝斯", "貝斯", "和声", "和聲", "出品", "发行", "發行",
         "音频编辑", "音頻編輯", "监制", "監製", "策划", "策劃", "统筹", "統籌", "词：", "曲：",
-        "词:", "曲:", "詞：", "詞:",
+        "词:", "曲:", "詞：", "詞:", "（未经著作权人", "(未经著作权人", "未经著作权人", "未經著作權人",
     ];
-    prefixes.iter().any(|p| trimmed.starts_with(p))
+    if prefixes.iter().any(|p| trimmed.starts_with(p)) {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    let publisher_markers = [
+        "有限公司",
+        "co., ltd",
+        "co.,ltd",
+        "universal music",
+        "sony music",
+        "warner music",
+        "不得翻录",
+        "不得翻錄",
+    ];
+    trimmed.len() <= 160 && publisher_markers.iter().any(|m| lower.contains(m))
 }
 
 pub fn clean_lrc_text(raw: &str) -> Option<String> {
@@ -313,6 +327,27 @@ async fn fetch_simpmusic(
     out
 }
 
+async fn search_netease_songs(client: &reqwest::Client, query: &str) -> Vec<Value> {
+    let Ok(search_res) = client
+        .get("https://music.163.com/api/cloudsearch/pc")
+        .query(&[("s", query), ("type", "1"), ("limit", "5")])
+        .header("Referer", "https://music.163.com/")
+        .send()
+        .await
+    else {
+        return vec![];
+    };
+    let Ok(search_json) = search_res.json::<Value>().await else {
+        return vec![];
+    };
+    search_json
+        .get("result")
+        .and_then(|r| r.get("songs"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
 async fn fetch_netease(
     client: &reqwest::Client,
     title: &str,
@@ -323,25 +358,13 @@ async fn fetch_netease(
         return vec![];
     }
     let query = format!("{} {}", title, artist).trim().to_string();
-    let Ok(search_res) = client
-        .get("https://music.163.com/api/cloudsearch/pc")
-        .query(&[("s", query.as_str()), ("type", "1"), ("limit", "5")])
-        .header("Referer", "https://music.163.com/")
-        .send()
-        .await
-    else {
+    let mut songs = search_netease_songs(client, &query).await;
+    if songs.is_empty() && !artist.is_empty() {
+        songs = search_netease_songs(client, title).await;
+    }
+    if songs.is_empty() {
         return vec![];
-    };
-    let Ok(search_json) = search_res.json::<Value>().await else {
-        return vec![];
-    };
-    let Some(songs) = search_json
-        .get("result")
-        .and_then(|r| r.get("songs"))
-        .and_then(Value::as_array)
-    else {
-        return vec![];
-    };
+    }
 
     let mut out = Vec::new();
     for song in songs.iter().take(2) {
@@ -403,6 +426,28 @@ async fn fetch_netease(
     out
 }
 
+async fn search_qq_items(client: &reqwest::Client, query: &str) -> Vec<Value> {
+    let Ok(search_res) = client
+        .get("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")
+        .query(&[("key", query), ("format", "json")])
+        .header("Referer", "https://y.qq.com/")
+        .send()
+        .await
+    else {
+        return vec![];
+    };
+    let Ok(search_json) = search_res.json::<Value>().await else {
+        return vec![];
+    };
+    search_json
+        .get("data")
+        .and_then(|d| d.get("song"))
+        .and_then(|s| s.get("itemlist"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
 async fn fetch_qqmusic(
     client: &reqwest::Client,
     title: &str,
@@ -413,26 +458,13 @@ async fn fetch_qqmusic(
         return vec![];
     }
     let query = format!("{} {}", title, artist).trim().to_string();
-    let Ok(search_res) = client
-        .get("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")
-        .query(&[("key", query.as_str()), ("format", "json")])
-        .header("Referer", "https://y.qq.com/")
-        .send()
-        .await
-    else {
+    let mut items = search_qq_items(client, &query).await;
+    if items.is_empty() && !artist.is_empty() {
+        items = search_qq_items(client, title).await;
+    }
+    if items.is_empty() {
         return vec![];
-    };
-    let Ok(search_json) = search_res.json::<Value>().await else {
-        return vec![];
-    };
-    let Some(items) = search_json
-        .get("data")
-        .and_then(|d| d.get("song"))
-        .and_then(|s| s.get("itemlist"))
-        .and_then(Value::as_array)
-    else {
-        return vec![];
-    };
+    }
 
     let mut out = Vec::new();
     for item in items.iter().take(2) {

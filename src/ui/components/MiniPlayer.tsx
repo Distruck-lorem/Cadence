@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Disc3, ExternalLink, Loader2, Minus, RotateCw, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Disc3,
+  ExternalLink,
+  Loader2,
+  Minus,
+  RotateCw,
+  SkipForward,
+  X,
+} from 'lucide-react';
 import {
   clampVideoAnchorRect,
   type VideoAnchorRect,
@@ -17,9 +26,12 @@ interface MiniPlayerProps {
   studioMediaMode?: 'song' | 'video';
   studioAnchorRect?: VideoAnchorRect | null;
   songTitle?: string;
+  songArtist?: string;
+  songThumbnailUrl?: string;
   expanded?: boolean;
   onMinimize?: () => void;
   onTogglePlay?: () => void;
+  onNextTrack?: () => void;
   onOpenStudio?: () => void;
   onClosePlayer?: () => void;
   onRetry?: () => void;
@@ -36,9 +48,12 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   studioMediaMode = 'song',
   studioAnchorRect = null,
   songTitle,
+  songArtist,
+  songThumbnailUrl,
   expanded = false,
   onMinimize,
   onTogglePlay,
+  onNextTrack,
   onOpenStudio,
   onClosePlayer,
   onRetry,
@@ -246,11 +261,11 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
         </div>
       </div>
 
-      {/* Mobile Compact Floating Now-Playing Pill when browsing other tabs */}
+      {/* YT Music-Style Compact Floating Now-Playing Bar when browsing Home / Musik / Decks */}
       {isBackground && (
         <div
-          className={`animate-lyric-line-enter fixed bottom-[76px] left-3 right-3 z-30 flex items-center justify-between gap-2.5 rounded-2xl border bg-[#141417]/95 px-3 py-2 shadow-xl backdrop-blur-md transition-colors duration-300 lg:hidden ${
-            isPlaying ? 'border-[#22D3EE]/30' : 'border-white/[0.1]'
+          className={`animate-lyric-line-enter fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-3 right-3 z-30 flex items-center justify-between gap-2.5 rounded-xl border bg-[#16161B]/95 px-2.5 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.75)] backdrop-blur-md transition-colors duration-300 lg:hidden ${
+            isPlaying ? 'border-white/[0.16]' : 'border-white/[0.08]'
           }`}
         >
           <button
@@ -258,36 +273,48 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             onClick={onOpenStudio}
             className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-[#1D1D22]">
-              <Disc3
-                className={`h-4 w-4 text-[#22D3EE] transition-opacity duration-300 ${
-                  isPlaying ? 'animate-vinyl-spin opacity-100' : 'opacity-70'
-                }`}
-              />
+            <span className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md bg-[#1D1D22]">
+              {songThumbnailUrl || !videoId.startsWith('demo_') ? (
+                <img
+                  src={songThumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="flex h-full w-full items-center justify-center text-[#22D3EE]">
+                  <Disc3 className={`h-4 w-4 ${isPlaying ? 'animate-vinyl-spin' : ''}`} />
+                </span>
+              )}
             </span>
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-semibold text-[#F8F8FA]">
                 {songTitle || 'Sedang diputar'}
               </div>
-              <div className="text-[10px] text-[#9A9AA6]">
-                {isPlaying ? 'Ketuk untuk buka Studio' : 'Dijeda · Ketuk untuk buka Studio'}
+              <div className="truncate text-[11px] text-[#9A9AA6]">
+                {songArtist || (isPlaying ? 'Sedang diputar' : 'Dijeda')}
               </div>
             </div>
           </button>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {onTogglePlay && (
               <button
                 type="button"
                 onClick={onTogglePlay}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
-                className={`oled-pill inline-flex h-8 w-8 items-center justify-center rounded-full border text-[#F8F8FA] transition-colors duration-200 ${
-                  isPlaying
-                    ? 'border-[#22D3EE]/45 bg-[#22D3EE]/15 text-[#22D3EE]'
-                    : 'border-white/[0.12] bg-[#2B2B31]'
-                }`}
+                className="oled-pill inline-flex h-9 w-9 items-center justify-center rounded-full text-[#F8F8FA] hover:bg-white/10"
               >
-                <PlayPauseIcon isPlaying={isPlaying} className="h-3.5 w-3.5" />
+                <PlayPauseIcon isPlaying={isPlaying} className="h-4 w-4" />
+              </button>
+            )}
+            {onNextTrack && (
+              <button
+                type="button"
+                onClick={onNextTrack}
+                aria-label="Lagu berikutnya"
+                className="oled-pill inline-flex h-8 w-8 items-center justify-center rounded-full text-[#E4E4EA] hover:bg-white/10"
+              >
+                <SkipForward className="h-4 w-4 fill-current" />
               </button>
             )}
             {onClosePlayer && (
@@ -295,9 +322,9 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
                 type="button"
                 onClick={onClosePlayer}
                 aria-label="Hentikan pemutaran"
-                className="oled-pill inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-[#1D1D22] text-[#9A9AA6] hover:text-[#FF455E]"
+                className="oled-pill inline-flex h-8 w-8 items-center justify-center rounded-full text-[#9A9AA6] hover:bg-white/10 hover:text-[#FF455E]"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4" />
               </button>
             )}
           </div>

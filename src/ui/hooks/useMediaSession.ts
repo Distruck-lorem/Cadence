@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { setAndroidMediaPlaybackState } from '../../core/platform/tauriBridge';
 import type { Song } from '../../core/types';
 
 interface UseMediaSessionOptions {
@@ -109,15 +110,40 @@ export function useMediaSession({
     }
   }, [active, videoId, song?.id, song?.title, song?.artist, song?.thumbnailUrl]);
 
-  // Sync playback state
+  // Sync playback state with browser MediaSession + Android Foreground Media Service
   useEffect(() => {
+    setAndroidMediaPlaybackState(
+      Boolean(active && isPlaying),
+      song?.title || 'Cadence',
+      song?.artist || 'YouTube Music'
+    );
     if (!isMediaSessionSupported() || !active) return;
     try {
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     } catch {
       // ignore
     }
-  }, [active, isPlaying]);
+  }, [active, isPlaying, song?.title, song?.artist]);
+
+  // Receive lockscreen / notification transport controls from Android CadenceMediaService
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.__cadenceMediaControl = (cmd) => {
+      if (cmd === 'play') stateRef.current.onPlay();
+      else if (cmd === 'pause') stateRef.current.onPause();
+      else if (cmd === 'toggle') {
+        if (stateRef.current.isPlaying) stateRef.current.onPause();
+        else stateRef.current.onPlay();
+      } else if (cmd === 'next' && stateRef.current.canNext) {
+        stateRef.current.onNext?.();
+      } else if (cmd === 'prev' && stateRef.current.canPrev) {
+        stateRef.current.onPrev?.();
+      }
+    };
+    return () => {
+      delete window.__cadenceMediaControl;
+    };
+  }, []);
 
   // Register OS/notification media action handlers
   useEffect(() => {

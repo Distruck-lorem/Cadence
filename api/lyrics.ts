@@ -37,7 +37,27 @@ const CREDIT_PREFIX_RE =
   /^(?:作词|作詞|作曲|编曲|編曲|词曲|詞曲|制作人|製作人|制作团队|製作團隊|配唱制作人|监制|監製|出品人|出品|发行|發行|混音师|混音師|混音|母带工程师|母帶工程師|母带|母帶|录音师|錄音師|录音棚|錄音棚|录音|錄音|音频编辑|音頻編輯|人声编辑|人聲編輯|音乐总监|音樂總監|声乐指导|聲樂指導|和声编写|和聲編寫|吉他|贝斯|貝斯|鼓|键盘|鍵盤|钢琴|鋼琴|弦乐|弦樂|和声|和聲|合音|人声|人聲|统筹|統籌|策划|策劃|企划|企劃|文案|封面|演唱|原唱|翻唱|词|詞|曲|版权|版權|OP|SP|Lyrics?\s*by|Composed\s*by|Arranged\s*by|Produced\s*by|Written\s*by|Mixed\s*by|Mastered\s*by)\s*[:：]/i;
 
 const NETEASE_NOTICE_RE =
-  /^(?:纯音乐，请欣赏|純音樂，請欣賞|此歌曲为没有填词的纯音乐|此歌曲為沒有填詞的純音樂|暂无歌词|暫無歌詞|该歌词不支持自动滚动|未经著作权人书面许可|未經著作權人書面許可)/;
+  /^(?:纯音乐，请欣赏|純音樂，請欣賞|此歌曲为没有填词的纯音乐|此歌曲為沒有填詞的純音樂|暂无歌词|暫無歌詞|该歌词不支持自动滚动|未经著作权人书面许可|未經著作權人書面許可|[（(]?\s*未经著作权人许可|[（(]?\s*未經著作權人許可|QQ音乐|网易云音乐|騰訊音樂|腾讯音乐)/;
+
+const PUBLISHER_NOISE_RE =
+  /(?:有限公司|Co\.,?\s*Ltd|Recordings?\b|Publishing\b|Universal\s+Music|Sony\s+Music|Warner\s+Music|Admin\s+by\b|不得翻录|不得翻錄|翻唱或使用|著作权人|著作權人)/i;
+
+const RECORD_LABEL_ARTIST_RE =
+  /^(?:(?:youtube|various\s+artists?|release|official(?:\s+(?:channel|music|video|mv|audio|youtube))?|topic)$|(?:jvr\s*music|杰威爾音樂|杰威尔音乐|滚石唱片|滾石唱片|rock\s*records|華研國際|华研国际|him\s*international|相信音樂|相信音乐|binmusic|華納音樂|华纳音乐|warner\s*music|福茂唱片|linfair|索尼音樂|索尼音乐|sony\s*music|環球音樂|环球音乐|universal\s*music|海蝶音樂|海蝶音乐|種子音樂|种子音乐|smtown|jyp\s*entertainment|hybe\s*labels|yg\s*entertainment|avex\s*(?:taiwan|trax|pictures)).*$)/i;
+
+function sanitizeSearchArtist(artist: string): string {
+  const trimmed = artist.replace(/\s*-\s*Topic$/i, '').trim();
+  if (!trimmed) return '';
+  if (RECORD_LABEL_ARTIST_RE.test(trimmed)) return '';
+  return trimmed;
+}
+
+function extractCjkOnly(text: string): string {
+  return text
+    .replace(/[A-Za-z0-9'’&.,!?\-–—()[\]【】《》「」『』/｜|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function stableId(key: string): number {
   let hash = 2166136261;
@@ -91,7 +111,9 @@ function parseClockMs(raw: string): number | null {
 function isCreditLine(text: string): boolean {
   const t = text.trim();
   if (!t) return true;
-  return NETEASE_NOTICE_RE.test(t) || CREDIT_PREFIX_RE.test(t);
+  if (NETEASE_NOTICE_RE.test(t) || CREDIT_PREFIX_RE.test(t)) return true;
+  if (t.length <= 120 && PUBLISHER_NOISE_RE.test(t)) return true;
+  return false;
 }
 
 function decodeXml(input: string): string {
@@ -666,7 +688,9 @@ async function fetchNetease(params: {
   artist: string;
   duration?: number;
 }): Promise<ServerLyricsCandidate[]> {
-  const query = [params.title, params.artist].filter(Boolean).join(' ').trim();
+  const cleanArtist = sanitizeSearchArtist(params.artist);
+  const cjkTitle = extractCjkOnly(params.title);
+  const query = [params.title, cleanArtist].filter(Boolean).join(' ').trim();
   if (!query) return [];
 
   const searchNetease = async (q: string) => {
@@ -696,8 +720,11 @@ async function fetchNetease(params: {
   };
 
   let songs = await searchNetease(query);
-  if (songs.length === 0 && params.artist && params.title) {
+  if (songs.length === 0 && cleanArtist && params.title) {
     songs = await searchNetease(params.title);
+  }
+  if (songs.length === 0 && cjkTitle && cjkTitle !== params.title) {
+    songs = await searchNetease(cjkTitle);
   }
   if (songs.length === 0) return [];
 
@@ -784,7 +811,9 @@ async function fetchQqMusic(params: {
   artist: string;
   duration?: number;
 }): Promise<ServerLyricsCandidate[]> {
-  const query = [params.title, params.artist].filter(Boolean).join(' ').trim();
+  const cleanArtist = sanitizeSearchArtist(params.artist);
+  const cjkTitle = extractCjkOnly(params.title);
+  const query = [params.title, cleanArtist].filter(Boolean).join(' ').trim();
   if (!query) return [];
 
   const headers = {
@@ -811,8 +840,11 @@ async function fetchQqMusic(params: {
   };
 
   let items = await searchSmartbox(query);
-  if (items.length === 0 && params.artist && params.title) {
+  if (items.length === 0 && cleanArtist && params.title) {
     items = await searchSmartbox(params.title);
+  }
+  if (items.length === 0 && cjkTitle && cjkTitle !== params.title) {
+    items = await searchSmartbox(cjkTitle);
   }
   if (items.length === 0) return [];
 
@@ -1045,34 +1077,46 @@ async function fetchKugou(params: {
   artist: string;
   duration?: number;
 }): Promise<ServerLyricsCandidate[]> {
-  const keyword = [params.artist, params.title].filter(Boolean).join(' - ').trim();
+  const cleanArtist = sanitizeSearchArtist(params.artist);
+  const cjkTitle = extractCjkOnly(params.title);
+  const keyword = [cleanArtist, params.title].filter(Boolean).join(' - ').trim();
   if (!keyword) return [];
 
-  const searchUrl = new URL('https://lyrics.kugou.com/search');
-  searchUrl.searchParams.set('ver', '1');
-  searchUrl.searchParams.set('man', 'yes');
-  searchUrl.searchParams.set('client', 'pc');
-  searchUrl.searchParams.set('keyword', keyword);
-  if (params.duration && params.duration > 0) {
-    searchUrl.searchParams.set('duration', String(Math.round(params.duration * 1000)));
-  }
+  const searchKugou = async (kw: string) => {
+    const searchUrl = new URL('https://lyrics.kugou.com/search');
+    searchUrl.searchParams.set('ver', '1');
+    searchUrl.searchParams.set('man', 'yes');
+    searchUrl.searchParams.set('client', 'pc');
+    searchUrl.searchParams.set('keyword', kw);
+    if (params.duration && params.duration > 0) {
+      searchUrl.searchParams.set('duration', String(Math.round(params.duration * 1000)));
+    }
 
-  const sRes = await fetch(searchUrl.toString(), {
-    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-    signal: AbortSignal.timeout(4000),
-  });
-  if (!sRes.ok) return [];
+    const sRes = await fetch(searchUrl.toString(), {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!sRes.ok) return [];
 
-  const sJson = (await sRes.json()) as {
-    candidates?: Array<{
-      id?: string;
-      accesskey?: string;
-      song?: string;
-      singer?: string;
-      duration?: number;
-    }>;
+    const sJson = (await sRes.json()) as {
+      candidates?: Array<{
+        id?: string;
+        accesskey?: string;
+        song?: string;
+        singer?: string;
+        duration?: number;
+      }>;
+    };
+    return sJson?.candidates ?? [];
   };
-  const candidates = sJson?.candidates ?? [];
+
+  let candidates = await searchKugou(keyword);
+  if (candidates.length === 0 && cleanArtist && params.title) {
+    candidates = await searchKugou(params.title);
+  }
+  if (candidates.length === 0 && cjkTitle && cjkTitle !== params.title) {
+    candidates = await searchKugou(cjkTitle);
+  }
   if (candidates.length === 0) return [];
 
   // Prefer candidate closest in duration when target duration is known
@@ -1118,17 +1162,28 @@ async function fetchKugou(params: {
   return out;
 }
 
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept',
+};
+
+export async function OPTIONS(): Promise<Response> {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
 export async function GET(request: Request): Promise<Response> {
   try {
     const url = new URL(request.url);
     const title = (url.searchParams.get('title') ?? '').trim();
-    const artist = (url.searchParams.get('artist') ?? '').trim();
+    const rawArtist = (url.searchParams.get('artist') ?? '').trim();
+    const artist = sanitizeSearchArtist(rawArtist);
     const videoId = (url.searchParams.get('videoId') ?? '').trim() || undefined;
     const rawDur = Number(url.searchParams.get('duration'));
     const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : undefined;
 
     if (!title && !videoId) {
-      return Response.json({ candidates: [] }, { status: 400 });
+      return Response.json({ candidates: [] }, { status: 400, headers: CORS_HEADERS });
     }
 
     const settled = await Promise.allSettled([
@@ -1155,12 +1210,13 @@ export async function GET(request: Request): Promise<Response> {
       {
         status: 200,
         headers: {
+          ...CORS_HEADERS,
           'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
         },
       }
     );
   } catch (err) {
     console.error('[api/lyrics] Unexpected error:', err);
-    return Response.json({ candidates: [] }, { status: 500 });
+    return Response.json({ candidates: [] }, { status: 500, headers: CORS_HEADERS });
   }
 }

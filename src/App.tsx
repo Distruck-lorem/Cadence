@@ -209,6 +209,7 @@ export function App() {
   const [flashcardPlayerExpanded, setFlashcardPlayerExpanded] = useState(false);
   const [studioMediaMode, setStudioMediaMode] = useState<'song' | 'video'>('song');
   const [studioAnchorRect, setStudioAnchorRect] = useState<VideoAnchorRect | null>(null);
+  const [fetchingLyricsSongId, setFetchingLyricsSongId] = useState<string | null>(null);
   const [ytSyncProgress, setYtSyncProgress] = useState<YouTubeLibrarySyncProgress | null>(null);
   const [ytSyncBanner, setYtSyncBanner] = useState<{
     kind: 'success' | 'error';
@@ -897,11 +898,64 @@ export function App() {
     });
   }, [handleSyncAllYouTubeLibrary]);
 
-  const handleOpenSong = async (song: Song) => {
+  const fetchLyricsForSongIfMissing = useCallback(
+    async (targetSong: Song) => {
+      if (
+        targetSong.videoId.startsWith('demo_') ||
+        targetSong.customLyrics ||
+        targetSong.lines.length > 0 ||
+        Boolean(targetSong.rawLyrics)
+      ) {
+        return;
+      }
+      const targetId = targetSong.id;
+      setFetchingLyricsSongId(targetId);
+      try {
+        const { bestMatch } = await findBestLyrics(
+          targetSong.title,
+          targetSong.artist,
+          targetSong.sourceDuration,
+          targetSong.videoId
+        );
+        const rawLrc = bestMatch?.syncedLyrics || bestMatch?.plainLyrics || '';
+        if (!rawLrc) return;
+        const detectedLang =
+          targetSong.language === 'ja' || detectLyricLanguage(rawLrc, targetSong.title) === 'ja'
+            ? 'ja'
+            : 'zh';
+        await ensureDictReady(detectedLang);
+        const parsed = parseLyrics(rawLrc, (t) =>
+          getLanguageAdapter(detectedLang).tokenize(t)
+        );
+        if (parsed.lines.length === 0) return;
+        const enriched: Song = {
+          ...targetSong,
+          language: detectedLang,
+          syncLevel: parsed.syncLevel,
+          sourceDuration: bestMatch?.duration ?? targetSong.sourceDuration,
+          rawLyrics: rawLrc,
+          lines: parsed.lines,
+        };
+        await saveSong(enriched);
+        setActiveSong((curr) => (curr?.id === targetId ? enriched : curr));
+        await reloadAllData();
+        scheduleCloudSync();
+        void ensureSongTranslated(enriched);
+      } finally {
+        setFetchingLyricsSongId((curr) => (curr === targetId ? null : curr));
+      }
+    },
+    [ensureDictReady, reloadAllData, scheduleCloudSync, ensureSongTranslated]
+  );
+
+  const handleOpenSong = async (song: Song, initialMediaMode?: 'song' | 'video') => {
     const lang =
       song.language === 'ja' || detectLyricLanguage(song.rawLyrics, song.title) === 'ja'
         ? 'ja'
         : 'zh';
+    if (initialMediaMode) {
+      setStudioMediaMode(initialMediaMode);
+    }
     await ensureDictReady(lang);
     const adapter = getLanguageAdapter(lang);
     const updated: Song = {
@@ -916,43 +970,7 @@ export function App() {
     goToRoute('studio');
     await reloadAllData();
     void ensureSongTranslated(updated);
-
-    // For YouTube-synced songs without lyrics yet, immediately auto-fetch lyrics on open (like YT Music / Aeri)
-    if (
-      !updated.videoId.startsWith('demo_') &&
-      !updated.customLyrics &&
-      updated.lines.length === 0 &&
-      !updated.rawLyrics
-    ) {
-      const targetId = updated.id;
-      void findBestLyrics(updated.title, updated.artist, updated.sourceDuration, updated.videoId).then(
-        async ({ bestMatch }) => {
-          const rawLrc = bestMatch?.syncedLyrics || bestMatch?.plainLyrics || '';
-          if (!rawLrc) return;
-          const detectedLang =
-            updated.language === 'ja' || detectLyricLanguage(rawLrc, updated.title) === 'ja'
-              ? 'ja'
-              : 'zh';
-          await ensureDictReady(detectedLang);
-          const parsed = parseLyrics(rawLrc, (t) =>
-            getLanguageAdapter(detectedLang).tokenize(t)
-          );
-          if (parsed.lines.length === 0) return;
-          const enriched: Song = {
-            ...updated,
-            language: detectedLang,
-            syncLevel: parsed.syncLevel,
-            sourceDuration: bestMatch?.duration ?? updated.sourceDuration,
-            rawLyrics: rawLrc,
-            lines: parsed.lines,
-          };
-          await saveSong(enriched);
-          setActiveSong((curr) => (curr?.id === targetId ? enriched : curr));
-          await reloadAllData();
-          void ensureSongTranslated(enriched);
-        }
-      );
-    }
+    void fetchLyricsForSongIfMissing(updated);
   };
 
   const handleNavigateHome = () => {
@@ -1051,8 +1069,18 @@ export function App() {
       await reloadAllData();
       if (playlistLoadSeqRef.current !== reqId) return;
       void ensureSongTranslated(updated);
+      void fetchLyricsForSongIfMissing(updated);
     },
-    [songs, ensureDictReady, player, reloadAllData, ensureSongTranslated, goToRoute, clearPlaylistErrorSkipTimer]
+    [
+      songs,
+      ensureDictReady,
+      player,
+      reloadAllData,
+      ensureSongTranslated,
+      fetchLyricsForSongIfMissing,
+      goToRoute,
+      clearPlaylistErrorSkipTimer,
+    ]
   );
 
   const activePlaylist = useMemo(
@@ -1769,9 +1797,18 @@ export function App() {
             studioMediaMode={studioMediaMode}
             studioAnchorRect={studioAnchorRect}
             songTitle={activeSong?.title}
+            songArtist={activeSong?.artist}
+            songThumbnailUrl={activeSong?.thumbnailUrl}
             expanded={flashcardPlayerExpanded}
             onMinimize={() => setFlashcardPlayerExpanded(false)}
             onTogglePlay={player.togglePlay}
+            onNextTrack={
+              canPlaylistNext && activePlaylist
+                ? () => {
+                    advancePlaylistTrack(1, false, false);
+                  }
+                : undefined
+            }
             onOpenStudio={() => activeSong && goToRoute('studio')}
             onClosePlayer={handleStopBackgroundPlayer}
             onRetry={player.retry}
@@ -1799,14 +1836,33 @@ export function App() {
               playlists={playlists}
               streakLogs={streakLogs}
               activeAccountName={activeAccount.name}
+              activeSongId={activeSong?.id ?? null}
+              isPlaying={player.isPlaying}
               nowMs={clockNow}
               playEntryIntro={entryIntroAllowed}
               introTriggered={playHomeEntryIntro}
               onOpenYouTubeLink={handleOpenYouTubeLink}
               onImportYouTubePlaylist={handleImportYouTubePlaylist}
-              onOpenSong={(s) => {
+              onOpenSong={(s, initialMode) => {
                 setActivePlaylistId(null);
-                void handleOpenSong(s);
+                void handleOpenSong(s, initialMode);
+              }}
+              onPlayPlaylist={(pl, idx = 0, shuffle = false) =>
+                startPlaylistPlayback(pl, idx, shuffle)
+              }
+              onOpenAccount={() => {
+                void refreshLocalGuestCount();
+                setShowAccountModal(true);
+              }}
+              ytSyncing={Boolean(ytSyncProgress)}
+              onSyncYouTubeLibrary={() => {
+                const sess = readYouTubeOAuthSession();
+                if (sess) {
+                  void handleSyncAllYouTubeLibrary(sess).catch(() => {});
+                } else {
+                  void refreshLocalGuestCount();
+                  setShowAccountModal(true);
+                }
               }}
               onToggleFavorite={handleToggleFavorite}
               onSaveToPlaylist={(s) => setPlaylistTargetSong(s)}
@@ -1955,6 +2011,7 @@ export function App() {
               }}
               onSetClipLoop={player.setClipLoop}
               audioGraph={audioGraph}
+              fetchingLyrics={fetchingLyricsSongId === activeSong.id}
             />
           )}
 

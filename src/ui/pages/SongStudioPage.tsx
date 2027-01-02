@@ -9,6 +9,7 @@ import {
   Globe,
   Heart,
   Layers,
+  Loader2,
   Maximize2,
   Minus,
   MoreHorizontal,
@@ -104,6 +105,7 @@ interface SongStudioPageProps {
   onSetVolume: (volume: number) => void;
   onSetClipLoop: (clip: ActiveClip | null) => void;
   audioGraph?: UseAudioGraphReturn;
+  fetchingLyrics?: boolean;
 }
 
 export const SongStudioPage: React.FC<SongStudioPageProps> = ({
@@ -135,6 +137,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
   onSetVolume,
   onSetClipLoop,
   audioGraph,
+  fetchingLyrics = false,
 }) => {
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
   const [selectedSpan, setSelectedSpan] = useState<SelectedLineSpan | null>(null);
@@ -967,6 +970,17 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
         {/* RIGHT COLUMN: Oversized Left-Aligned Aeri Synced Lyrics */}
         <section className="flex min-h-0 flex-1 flex-col lg:h-full">
           {song.lines.length === 0 ? (
+            fetchingLyrics ? (
+              <div className="my-auto flex flex-col items-center justify-center gap-3 rounded-3xl border border-white/[0.08] bg-black/25 p-8 text-center backdrop-blur-md">
+                <Loader2 className="h-7 w-7 animate-spin text-[#22D3EE]" />
+                <p className="text-sm font-semibold text-white">
+                  Mencari lirik tersinkronisasi...
+                </p>
+                <p className="max-w-xs text-xs text-white/60">
+                  Mencocokkan lagu dengan NetEase, QQ Music, Lyrics+, YouTube Music, dan LRCLIB.
+                </p>
+              </div>
+            ) : (
             <div className="my-auto flex flex-col items-center justify-center rounded-3xl border border-white/[0.1] bg-black/25 p-6 text-center backdrop-blur-md">
               <p className="text-base font-semibold text-white">
                 Lirik untuk lagu ini belum ditemukan otomatis.
@@ -1017,6 +1031,7 @@ export const SongStudioPage: React.FC<SongStudioPageProps> = ({
                 </button>
               </div>
             </div>
+            )
           ) : lyricsViewMode === 'spotify' ? (
             <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-4">
               {playbackState.inMelody ? (

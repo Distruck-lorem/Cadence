@@ -46,7 +46,10 @@ const ITUNES_SEARCH_BASE = 'https://itunes.apple.com/search';
 const LYRICS_OVH_BASE = 'https://api.lyrics.ovh/v1';
 
 const NOISE_BRACKET_RE =
-  /(official|mv|m\/v|music\s*video|lyric\s*video|lyric|lyrics|audio\s*only|audio|hd|4k|1080p|live|ver\.?|version|cover|cc|sub|topic|pv|visualizer|prod\.?|romaji|color\s*coded|full\s*ver|short\s*ver|anime\s*ver|tv\s*size|動態歌詞|歌词|歌詞付き|歌詞|中日歌詞|日文歌詞|中字|完整版|高清|無損|纯享|歌ってみた|弾き語り)/i;
+  /(official|mv|m\/v|music\s*video|lyric\s*video|lyric|lyrics|audio\s*only|audio|hd|4k|1080p|live|ver\.?|version|cover|cc|sub|topic|pv|visualizer|prod\.?|romaji|color\s*coded|full\s*ver|short\s*ver|anime\s*ver|tv\s*size|動態歌詞|歌词|歌詞付き|歌詞|中日歌詞|日文歌詞|中字|完整版|高清|無損|纯享|歌ってみた|弾き語り|官方|音樂錄影帶|高畫質)/i;
+
+const RECORD_LABEL_CHANNEL_RE =
+  /^(?:(?:youtube|various\s+artists?|release|official(?:\s+(?:channel|music|video|mv|audio|youtube))?|topic)$|(?:jvr\s*music|杰威爾音樂|杰威尔音乐|滚石唱片|滾石唱片|rock\s*records|華研國際|华研国际|him\s*international|相信音樂|相信音乐|binmusic|華納音樂|华纳音乐|warner\s*music|福茂唱片|linfair|索尼音樂|索尼音乐|sony\s*music|環球音樂|环球音乐|universal\s*music|海蝶音樂|海蝶音乐|種子音樂|种子音乐|smtown|jyp\s*entertainment|hybe\s*labels|yg\s*entertainment|avex\s*(?:taiwan|trax|pictures)).*$)/i;
 
 const FEAT_SUFFIX_RE = /\s*(?:\(|\[)?\b(?:feat\.?|ft\.?|featuring|with)\b[^)\]]*(?:\)|\])?/gi;
 
@@ -59,10 +62,19 @@ export function cleanYouTubeTitleForLyrics(rawTitle: string, rawAuthor: string):
     .replace(/\s*-\s*Topic$/i, '')
     .replace(/\s*(Official\s*YouTube\s*Channel|Official\s*Channel|Official|VEVO|Channel|Music|Records|チャンネル)$/i, '')
     .trim();
+  if (RECORD_LABEL_CHANNEL_RE.test(artist) || RECORD_LABEL_CHANNEL_RE.test(rawAuthor.trim())) {
+    artist = '';
+  }
 
-  // Prefer quoted title inside 《...》, 「...」, or 『...』 when non-noise
-  const cjkQuoteMatch = rawTitle.match(/《([^》]+)》|「([^」]+)」|『([^』]+)』/);
-  const quotedTitle = (cjkQuoteMatch?.[1] ?? cjkQuoteMatch?.[2] ?? cjkQuoteMatch?.[3] ?? '').trim();
+  // Prefer quoted title inside 《...》, 「...」, 『...』, or 【...】 when non-noise
+  const cjkQuoteMatch = rawTitle.match(/《([^》]+)》|「([^」]+)」|『([^』]+)』|【([^】]+)】/);
+  const quotedTitle = (
+    cjkQuoteMatch?.[1] ??
+    cjkQuoteMatch?.[2] ??
+    cjkQuoteMatch?.[3] ??
+    cjkQuoteMatch?.[4] ??
+    ''
+  ).trim();
   const isQuotedRealTitle = Boolean(quotedTitle && !NOISE_BRACKET_RE.test(quotedTitle));
 
   // If Japanese pattern like "Official髭男dism「Pretender」MV", capture prefix before 「 as artist hint
@@ -317,10 +329,10 @@ export async function fetchItunesCanonicalHints(
   if (hasJapaneseKana(cleanQuery) || /\b(jp|japanese|anime|ost|opening|ending)\b/i.test(cleanQuery)) {
     stores.unshift('JP');
   } else if (hasCjkChars(cleanQuery)) {
-    stores.unshift('TW');
+    stores.unshift('TW', 'CN');
   } else {
-    // Also query JP/TW if default US misses Asian romanized tracks
-    stores.push('TW', 'JP');
+    // Also query TW/CN/JP so romanized Chinese/Japanese YouTube titles resolve to native catalog names
+    stores.push('TW', 'CN', 'JP');
   }
 
   const collected: CanonicalTrackHint[] = [];
@@ -461,19 +473,6 @@ export async function fetchServerLyricsCandidates(params: {
     params.videoId && !params.videoId.startsWith('demo_') ? params.videoId.trim() : '';
   if (!title && !videoId) return [];
 
-  // Prefer native Rust multi-source lyrics fetcher when running inside Tauri Desktop/Android
-  if (isTauriRuntime()) {
-    const nativeHits = await fetchLyricsViaTauri({
-      title,
-      artist,
-      duration: params.duration,
-      videoId: videoId || undefined,
-    });
-    if (nativeHits && nativeHits.length > 0) {
-      return nativeHits;
-    }
-  }
-
   const origin =
     typeof window !== 'undefined' &&
     window.location?.origin?.startsWith('http') &&
@@ -482,30 +481,58 @@ export async function fetchServerLyricsCandidates(params: {
       : isTauriRuntime()
         ? PROD_LYRICS_API_ORIGIN
         : '';
-  if (!origin) return [];
 
-  try {
-    const url = new URL('/api/lyrics', origin);
-    if (title) url.searchParams.set('title', title);
-    if (artist) url.searchParams.set('artist', artist);
-    if (videoId) url.searchParams.set('videoId', videoId);
-    if (params.duration && params.duration > 0) {
-      url.searchParams.set('duration', String(Math.round(params.duration)));
+  const fetchVercelServer = async (): Promise<LrcLibTrack[]> => {
+    if (!origin) return [];
+    try {
+      const url = new URL('/api/lyrics', origin);
+      if (title) url.searchParams.set('title', title);
+      if (artist) url.searchParams.set('artist', artist);
+      if (videoId) url.searchParams.set('videoId', videoId);
+      if (params.duration && params.duration > 0) {
+        url.searchParams.set('duration', String(Math.round(params.duration)));
+      }
+
+      const res = await fetch(url.toString(), {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) return [];
+      const ct = res.headers.get('content-type') ?? '';
+      if (!ct.includes('application/json')) return [];
+
+      const data = (await res.json()) as { candidates?: LrcLibTrack[] };
+      return Array.isArray(data?.candidates) ? data.candidates : [];
+    } catch {
+      return [];
     }
+  };
 
-    const res = await fetch(url.toString(), {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(6500),
-    });
-    if (!res.ok) return [];
-    const ct = res.headers.get('content-type') ?? '';
-    if (!ct.includes('application/json')) return [];
-
-    const data = (await res.json()) as { candidates?: LrcLibTrack[] };
-    return Array.isArray(data?.candidates) ? data.candidates : [];
-  } catch {
-    return [];
+  // In Tauri Desktop/Android, query BOTH native Rust AND Vercel's 7-provider aggregator in parallel
+  // so Chinese/Japanese providers (NetEase YRC, QQ, KuGou, YTM, LyricsPlus, Unison) never miss!
+  if (isTauriRuntime()) {
+    const [nativeRes, serverRes] = await Promise.allSettled([
+      fetchLyricsViaTauri({
+        title,
+        artist,
+        duration: params.duration,
+        videoId: videoId || undefined,
+      }),
+      fetchVercelServer(),
+    ]);
+    const merged = new Map<number, LrcLibTrack>();
+    const add = (list: LrcLibTrack[] | null | undefined) => {
+      if (!list) return;
+      for (const item of list) {
+        if (!merged.has(item.id)) merged.set(item.id, item);
+      }
+    };
+    if (serverRes.status === 'fulfilled') add(serverRes.value);
+    if (nativeRes.status === 'fulfilled') add(nativeRes.value);
+    return Array.from(merged.values());
   }
+
+  return fetchVercelServer();
 }
 
 export async function searchLyricsLrcLib(params: {
@@ -727,9 +754,17 @@ export async function findBestLyrics(
     addTracks(q, 'lrclib');
   }
 
-  // Stage 1C: Title-only or bilingual script variants (also query server aggregator with native CJK script!)
+  // Stage 1C: Title-only or bilingual script variants (also retry server aggregator without noisy/romanized artist!)
   if (!hasSyncedDurationOk()) {
     for (const tv of titleVariants.slice(0, 2)) {
+      const altArtist =
+        artistVariants.length > 1
+          ? artistVariants[1]
+          : tv !== baseTitleForLookup
+            ? artistVariants[0] ?? ''
+            : '';
+      const shouldQueryServer = tv !== baseTitleForLookup || Boolean(cleaned.artist);
+
       const [extra, titleOnly, serverVariant] = await Promise.all([
         searchLyricsLrcLib({
           query: artistVariants[0] ? `${artistVariants[0]} ${tv}` : tv,
@@ -739,10 +774,10 @@ export async function findBestLyrics(
           query: tv,
           targetDuration,
         }).catch(() => []),
-        tv !== baseTitleForLookup
+        shouldQueryServer
           ? fetchServerLyricsCandidates({
               title: tv,
-              artist: artistVariants[1] ?? artistVariants[0] ?? cleaned.artist,
+              artist: altArtist,
               duration: targetDuration,
             })
           : Promise.resolve([]),
