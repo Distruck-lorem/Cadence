@@ -1,3 +1,5 @@
+import { openAuthTabNative } from '../platform/tauriBridge';
+
 const YOUTUBE_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 const GOOGLE_OAUTH_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -6,6 +8,8 @@ const CLIENT_ID_STORAGE_KEY = 'cadence_google_yt_client_id';
 const SESSION_STORAGE_KEY = 'cadence_yt_oauth_session_v1';
 const LAST_SYNC_STORAGE_KEY = 'cadence_yt_last_sync_at';
 const OAUTH_REDIRECT_STATE = 'cadence_yt_sync';
+export const APK_OAUTH_REDIRECT_STATE = 'cadence_yt_sync_apk';
+const PROD_OAUTH_REDIRECT_URI = 'https://cadence-two-blond.vercel.app/';
 const AUTO_YT_SYNC_PENDING_KEY = 'cadence_auto_yt_sync_after_login';
 
 export function markPendingAutoYouTubeSync(): void {
@@ -162,7 +166,8 @@ export function saveYouTubeOAuthSession(session: YouTubeOAuthSession | null): vo
 export function buildYouTubeOAuthRedirectUrl(
   clientId: string,
   redirectUri: string,
-  loginHint?: string
+  loginHint?: string,
+  stateOverride?: string
 ): string {
   const params = new URLSearchParams({
     client_id: clientId.trim(),
@@ -170,7 +175,7 @@ export function buildYouTubeOAuthRedirectUrl(
     response_type: 'token',
     scope: YOUTUBE_SCOPE,
     include_granted_scopes: 'true',
-    state: OAUTH_REDIRECT_STATE,
+    state: stateOverride || OAUTH_REDIRECT_STATE,
   });
   const hint = loginHint?.trim();
   if (hint) {
@@ -187,7 +192,8 @@ export function parseYouTubeOAuthHashFragment(
   const clean = hash.replace(/^#/, '').trim();
   if (!clean) return null;
   const params = new URLSearchParams(clean);
-  if (params.get('state') !== OAUTH_REDIRECT_STATE) return null;
+  const state = params.get('state');
+  if (state !== OAUTH_REDIRECT_STATE && state !== APK_OAUTH_REDIRECT_STATE) return null;
 
   const err = params.get('error');
   if (err) {
@@ -203,6 +209,38 @@ export function startYouTubeOAuthRedirect(clientId: string, loginHint?: string):
   if (typeof window === 'undefined') return;
   const redirectUri = `${window.location.origin}${window.location.pathname}`;
   window.location.assign(buildYouTubeOAuthRedirectUrl(clientId, redirectUri, loginHint));
+}
+
+export function startYouTubeOAuthInApk(clientId: string, loginHint?: string): boolean {
+  const cleanId = clientId.trim();
+  if (!cleanId) return false;
+  const authUrl = buildYouTubeOAuthRedirectUrl(
+    cleanId,
+    PROD_OAUTH_REDIRECT_URI,
+    loginHint,
+    APK_OAUTH_REDIRECT_STATE
+  );
+  return openAuthTabNative(authUrl);
+}
+
+export async function consumeYouTubeOAuthFromDeepLink(
+  callbackUrl: string
+): Promise<{ session?: YouTubeOAuthSession; error?: string } | null> {
+  const hashIdx = callbackUrl.indexOf('#');
+  if (hashIdx === -1) return null;
+  const parsed = parseYouTubeOAuthHashFragment(callbackUrl.slice(hashIdx));
+  if (!parsed) return null;
+  if ('error' in parsed) {
+    return { error: parsed.error };
+  }
+  const channel = await fetchMyYouTubeChannel(parsed.accessToken).catch(() => null);
+  const session: YouTubeOAuthSession = {
+    accessToken: parsed.accessToken,
+    expiresAt: Date.now() + Math.max(60, parsed.expiresIn - 60) * 1000,
+    channel,
+  };
+  saveYouTubeOAuthSession(session);
+  return { session };
 }
 
 export async function consumeYouTubeOAuthRedirectFromWindow(): Promise<{

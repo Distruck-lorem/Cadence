@@ -26,7 +26,7 @@ import {
   type CloudUser,
 } from '../../core/cloud/neonClient';
 import { markPendingAutoYouTubeSync } from '../../core/cloud/youtubeAuth';
-import { isAndroidNative, openExternalUrlNative } from '../../core/platform/tauriBridge';
+import { isAndroidNative } from '../../core/platform/tauriBridge';
 import { STREAK_DAILY_TARGET, computeStreakSummary } from '../../core/srs/streakEngine';
 import {
   createAccount,
@@ -147,20 +147,35 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     };
   }, [accounts, streakLogs]);
 
+  useEffect(() => {
+    if (cloudUser && googleLoading) {
+      setGoogleLoading(false);
+    }
+  }, [cloudUser, googleLoading]);
+
+  useEffect(() => {
+    if (!googleLoading || !isAndroidNative()) return;
+    let timer: number | null = null;
+    const handleReturn = () => {
+      if (document.visibilityState === 'visible') {
+        if (timer !== null) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          setGoogleLoading(false);
+        }, 1800);
+      }
+    };
+    document.addEventListener('visibilitychange', handleReturn);
+    window.addEventListener('focus', handleReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', handleReturn);
+      window.removeEventListener('focus', handleReturn);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [googleLoading]);
+
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
-    if (isAndroidNative()) {
-      const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app/?yt_sync=1');
-      if (opened) {
-        setInfoMsg(
-          'Cadence Web dibuka di Chrome untuk login Google & sinkronisasi otomatis lagu YouTube ke akun Cloud kamu. Di APK, kamu juga bisa langsung masuk memakai Email & Password.'
-        );
-      } else {
-        setErrorMsg('Masuk lewat Email & Password di APK, atau buka Cadence Web di Chrome.');
-      }
-      return;
-    }
     setGoogleLoading(true);
     try {
       markPendingAutoYouTubeSync();

@@ -16,6 +16,20 @@
       rel="stylesheet"
     />
     <title>Cadence — Belajar Bahasa via Lagu</title>
+    <script>
+      (function () {
+        try {
+          var search = window.location.search || '';
+          var hash = window.location.hash || '';
+          var isApkAuth = search.indexOf('apk_auth=1') !== -1;
+          var isApkYt = hash.indexOf('state=cadence_yt_sync_apk') !== -1;
+          if (!isApkAuth && !isApkYt) return;
+          var deepLink = 'cadence://auth-callback' + search + hash;
+          window.__cadenceApkBounce = deepLink;
+          window.location.replace(deepLink);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-[#08080A] text-[#F8F8FA] antialiased selection:bg-[#22D3EE]/30 selection:text-[#F8F8FA]">
     <div id="root"></div>

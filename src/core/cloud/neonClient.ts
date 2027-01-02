@@ -1,5 +1,8 @@
 import { createClient } from '@neon/neon-js';
 import { isAuthError } from '@neon/neon-js/auth';
+import { isAndroidNative, openAuthTabNative } from '../platform/tauriBridge';
+
+const APK_AUTH_CALLBACK_URL = 'https://cadence-two-blond.vercel.app/api/apk-auth';
 
 const authUrl = import.meta.env.VITE_NEON_AUTH_URL?.trim() ?? '';
 const dataApiUrl = import.meta.env.VITE_NEON_DATA_API_URL?.trim() ?? '';
@@ -135,16 +138,20 @@ export async function signInWithEmail(params: {
   return session;
 }
 
-export async function signInWithGoogle(callbackURL?: string): Promise<void> {
+export async function signInWithGoogle(callbackURL?: string): Promise<'redirected' | 'custom_tab'> {
   if (!neon) {
     throw new Error('Konfigurasi Neon Auth belum tersedia (.env).');
   }
-  const targetCallback =
-    callbackURL ||
-    (typeof window !== 'undefined' ? window.location.origin : 'https://cadence-two-blond.vercel.app');
+  const onAndroidApk = isAndroidNative();
+  const targetCallback = onAndroidApk
+    ? APK_AUTH_CALLBACK_URL
+    : callbackURL ||
+      (typeof window !== 'undefined' ? window.location.origin : 'https://cadence-two-blond.vercel.app');
+
   const res = await neon.auth.signIn.social({
     provider: 'google',
     callbackURL: targetCallback,
+    ...(onAndroidApk ? { disableRedirect: true } : {}),
   });
   if (res && typeof res === 'object' && 'error' in res && res.error) {
     throw res.error;
@@ -153,8 +160,37 @@ export async function signInWithGoogle(callbackURL?: string): Promise<void> {
     res && typeof res === 'object' && 'data' in res && res.data && typeof res.data === 'object' && 'url' in res.data
       ? (res.data as { url?: string }).url
       : undefined;
+
+  if (onAndroidApk) {
+    if (!maybeUrl) {
+      throw new Error('Gagal mendapatkan URL login Google dari server.');
+    }
+    const opened = openAuthTabNative(maybeUrl);
+    if (!opened) {
+      throw new Error('Gagal membuka lembar login Google di perangkat ini.');
+    }
+    return 'custom_tab';
+  }
+
   if (maybeUrl && typeof window !== 'undefined') {
     window.location.assign(maybeUrl);
+  }
+  return 'redirected';
+}
+
+export async function redeemNeonSessionVerifier(verifier: string): Promise<CloudSessionState | null> {
+  if (!neon || !verifier.trim() || typeof window === 'undefined') return null;
+  const pageUrl = new URL(window.location.href);
+  pageUrl.searchParams.set('neon_auth_session_verifier', verifier.trim());
+  window.history.replaceState(window.history.state, '', pageUrl.href);
+  try {
+    return await getCloudSession();
+  } finally {
+    const cleanUrl = new URL(window.location.href);
+    if (cleanUrl.searchParams.has('neon_auth_session_verifier')) {
+      cleanUrl.searchParams.delete('neon_auth_session_verifier');
+      window.history.replaceState(window.history.state, '', cleanUrl.href);
+    }
   }
 }
 

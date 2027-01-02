@@ -21,6 +21,7 @@ import {
 import {
   getCloudSession,
   isNeonConfigured,
+  redeemNeonSessionVerifier,
   signOutCloud,
   type CloudUser,
 } from './core/cloud/neonClient';
@@ -28,12 +29,14 @@ import { cloudAccountIdForUser, readSyncMeta } from './core/cloud/syncMeta';
 import {
   connectYouTubeWithOAuth,
   consumePendingAutoYouTubeSync,
+  consumeYouTubeOAuthFromDeepLink,
   consumeYouTubeOAuthRedirectFromWindow,
   fetchAllYouTubeLibrary,
   getSavedGoogleClientId,
   mergeSyncedPlaylistSongIds,
   readYouTubeOAuthSession,
   saveLastYouTubeSyncAt,
+  startYouTubeOAuthInApk,
   startYouTubeOAuthRedirect,
   type YouTubeLibrarySyncProgress,
   type YouTubeOAuthSession,
@@ -53,10 +56,10 @@ import { buildPlaylistOrder, stepPlaylistOrder } from './core/player/playlistQue
 import type { VideoAnchorRect } from './core/player/studioLayout';
 import {
   closeNativeWindow,
+  consumePendingAuthCallbackNative,
   isAndroidNative,
   isTauriRuntime,
   minimizeNativeWindow,
-  openExternalUrlNative,
   toggleMaximizeNativeWindow,
 } from './core/platform/tauriBridge';
 import { getCardPhase, getDueCards, getNextDueTimestamp } from './core/srs/fsrsEngine';
@@ -901,21 +904,6 @@ export function App() {
 
   const handleQuickSyncYouTube = useCallback(async () => {
     if (ytSyncInFlightRef.current) return;
-    if (isAndroidNative()) {
-      const opened = openExternalUrlNative('https://cadence-two-blond.vercel.app/?yt_sync=1');
-      setYtSyncBanner(
-        opened
-          ? {
-              kind: 'success',
-              text: 'Cadence Web dibuka di Chrome untuk sinkronisasi otomatis Lagu Disukai & Playlist YouTube ke Akun Cloud kamu.',
-            }
-          : {
-              kind: 'error',
-              text: 'Gagal membuka browser eksternal. Buka https://cadence-two-blond.vercel.app/?yt_sync=1 di Chrome.',
-            }
-      );
-      return;
-    }
     const existingSess = readYouTubeOAuthSession();
     if (existingSess) {
       await handleSyncAllYouTubeLibrary(existingSess).catch(() => {});
@@ -929,6 +917,16 @@ export function App() {
       });
       return;
     }
+    if (isAndroidNative()) {
+      const opened = startYouTubeOAuthInApk(clientId, cloudUserRef.current?.email);
+      if (!opened) {
+        setYtSyncBanner({
+          kind: 'error',
+          text: 'Gagal membuka lembar otorisasi YouTube di perangkat ini.',
+        });
+      }
+      return;
+    }
     try {
       const sess = await connectYouTubeWithOAuth(clientId, cloudUserRef.current?.email);
       await handleSyncAllYouTubeLibrary(sess);
@@ -939,6 +937,90 @@ export function App() {
       });
     }
   }, [handleSyncAllYouTubeLibrary]);
+
+  // Handle native Android APK deep-link auth callbacks (cadence://auth-callback) inside the APK
+  const processedDeepLinksRef = useRef<Set<string>>(new Set());
+  const handleNativeAuthDeepLink = useCallback(
+    async (rawUrl: string) => {
+      const trimmed = rawUrl.trim();
+      if (!trimmed || processedDeepLinksRef.current.has(trimmed)) return;
+      processedDeepLinksRef.current.add(trimmed);
+
+      try {
+        // 1. Check Neon BetterAuth Google login callback (?apk_auth=1&neon_auth_session_verifier=...)
+        const qStart = trimmed.indexOf('?');
+        const hStart = trimmed.indexOf('#');
+        const queryStr =
+          qStart >= 0 ? trimmed.slice(qStart + 1, hStart >= 0 && hStart > qStart ? hStart : undefined) : '';
+        const queryParams = new URLSearchParams(queryStr);
+        const verifier = queryParams.get('neon_auth_session_verifier')?.trim();
+
+        if (verifier) {
+          const session = await redeemNeonSessionVerifier(verifier);
+          if (session?.user) {
+            setShowAccountModal(false);
+            await handleCloudAuthenticated(session.user);
+            const wantsAutoYt = consumePendingAutoYouTubeSync();
+            const existingYt = readYouTubeOAuthSession();
+            if (wantsAutoYt && !existingYt) {
+              const clientId = getSavedGoogleClientId();
+              if (clientId) {
+                startYouTubeOAuthInApk(clientId, session.user.email);
+              }
+            }
+          } else {
+            setYtSyncBanner({
+              kind: 'error',
+              text: 'Sesi Google belum berhasil diverifikasi. Silakan coba masuk lagi.',
+            });
+          }
+          return;
+        }
+
+        const oauthErr = queryParams.get('error');
+        if (oauthErr) {
+          setYtSyncBanner({
+            kind: 'error',
+            text: `Login Google dibatalkan: ${oauthErr}`,
+          });
+          return;
+        }
+
+        // 2. Check YouTube OAuth token return (#access_token=...&state=cadence_yt_sync_apk)
+        const ytRes = await consumeYouTubeOAuthFromDeepLink(trimmed);
+        if (ytRes?.session) {
+          await handleSyncAllYouTubeLibrary(ytRes.session).catch(() => {});
+          return;
+        }
+        if (ytRes?.error) {
+          setYtSyncBanner({
+            kind: 'error',
+            text: `Sinkronisasi YouTube dibatalkan: ${ytRes.error}`,
+          });
+        }
+      } catch (err) {
+        setYtSyncBanner({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Gagal memproses callback login di aplikasi.',
+        });
+      }
+    },
+    [handleCloudAuthenticated, handleSyncAllYouTubeLibrary]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.__cadenceAuthDeepLink = (callbackUrl: string) => {
+      void handleNativeAuthDeepLink(callbackUrl);
+    };
+    const pending = consumePendingAuthCallbackNative();
+    if (pending) {
+      void handleNativeAuthDeepLink(pending);
+    }
+    return () => {
+      delete window.__cadenceAuthDeepLink;
+    };
+  }, [handleNativeAuthDeepLink]);
 
   // Handle Google YouTube OAuth redirect return (#access_token=...) & ?yt_sync=1 launch from Android APK
   const handledYtRedirectRef = useRef(false);

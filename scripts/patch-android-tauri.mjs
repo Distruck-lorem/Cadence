@@ -665,6 +665,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
 
 private class CadenceAndroidBridge(private val activity: MainActivity) {
   @JavascriptInterface
@@ -686,6 +687,16 @@ private class CadenceAndroidBridge(private val activity: MainActivity) {
     } catch (_: Exception) {
       false
     }
+  }
+
+  @JavascriptInterface
+  fun openAuthTab(url: String): Boolean {
+    return activity.launchInAppAuthTab(url)
+  }
+
+  @JavascriptInterface
+  fun consumePendingAuthCallback(): String {
+    return activity.consumePendingAuthCallbackUrl()
   }
 
   @JavascriptInterface
@@ -744,6 +755,62 @@ class MainActivity : TauriActivity() {
   private var mediaServiceRunning: Boolean = false
   private var cadenceWebView: WebView? = null
   private var mediaReceiverRegistered: Boolean = false
+  @Volatile
+  private var pendingAuthCallbackUrl: String? = null
+
+  fun consumePendingAuthCallbackUrl(): String {
+    val url = pendingAuthCallbackUrl ?: return ""
+    pendingAuthCallbackUrl = null
+    return url
+  }
+
+  fun launchInAppAuthTab(url: String): Boolean {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("https://")) {
+      return false
+    }
+    try {
+      CookieManager.getInstance().flush()
+    } catch (_: Exception) {
+    }
+    runOnUiThread {
+      val baseIntent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+        val extras = Bundle()
+        extras.putBinder("android.support.customtabs.extra.SESSION", null)
+        putExtras(extras)
+        putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#08080A"))
+        putExtra("androidx.browser.customtabs.extra.COLOR_SCHEME", 2)
+        putExtra("android.support.customtabs.extra.SHARE_MENU_ITEM", false)
+        putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
+        putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+      }
+      try {
+        val chromeIntent = Intent(baseIntent).apply { setPackage("com.android.chrome") }
+        startActivity(chromeIntent)
+      } catch (_: Exception) {
+        try {
+          startActivity(baseIntent)
+        } catch (_: Exception) {
+        }
+      }
+    }
+    return true
+  }
+
+  private fun handleIncomingAuthIntent(intent: Intent?) {
+    val data = intent?.data ?: return
+    if (data.scheme == "cadence" && data.host == "auth-callback") {
+      val urlStr = data.toString()
+      pendingAuthCallbackUrl = urlStr
+      val quoted = JSONObject.quote(urlStr)
+      runOnUiThread {
+        cadenceWebView?.evaluateJavascript(
+          "if (window.__cadenceAuthDeepLink) { window.__cadenceAuthDeepLink($quoted); }",
+          null
+        )
+      }
+    }
+  }
 
   private val mediaControlReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
@@ -896,6 +963,14 @@ class MainActivity : TauriActivity() {
       mediaReceiverRegistered = true
     } catch (_: Exception) {
     }
+
+    handleIncomingAuthIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleIncomingAuthIntent(intent)
   }
 
   override fun onPause() {
@@ -953,6 +1028,22 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace(
       /<\/application>/,
       `        <service\n            android:name=".CadenceMediaService"\n            android:exported="false"\n            android:foregroundServiceType="mediaPlayback" />\n    </application>`
+    );
+  }
+  // Ensure MainActivity uses singleTask so cadence://auth-callback auto-closes the in-app Chrome Custom Tab
+  manifest = manifest.replace(
+    /<activity\b([^>]*android:name="\.MainActivity"[^>]*)>/,
+    (_full, attrs) => {
+      const updatedAttrs = /android:launchMode=/.test(attrs)
+        ? attrs.replace(/android:launchMode="[^"]*"/, 'android:launchMode="singleTask"')
+        : `${attrs} android:launchMode="singleTask"`;
+      return `<activity${updatedAttrs}>`;
+    }
+  );
+  if (!manifest.includes('android:scheme="cadence"')) {
+    manifest = manifest.replace(
+      /<\/activity>/,
+      `            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="cadence" android:host="auth-callback" />\n            </intent-filter>\n        </activity>`
     );
   }
   fs.writeFileSync(manifestPath, manifest, 'utf8');

@@ -1638,6 +1638,12 @@ describe('M22: YouTube Data API v3 Playlist & Track Parsers', () => {
       expiresIn: 3599,
     });
     expect(
+      parseYouTubeOAuthHashFragment('#access_token=tok_apk&expires_in=3599&state=cadence_yt_sync_apk')
+    ).toEqual({
+      accessToken: 'tok_apk',
+      expiresIn: 3599,
+    });
+    expect(
       parseYouTubeOAuthHashFragment('#error=access_denied&state=cadence_yt_sync')
     ).toEqual({
       error: 'access_denied',

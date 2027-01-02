@@ -21,6 +21,8 @@ export interface AndroidMediaStatePayload {
 
 interface CadenceAndroidBridge {
   openExternalUrl: (url: string) => boolean;
+  openAuthTab?: (url: string) => boolean;
+  consumePendingAuthCallback?: () => string;
   setMediaPlaybackState?: (playing: boolean, title: string, artist: string) => void;
   updateMediaState?: (
     active: boolean,
@@ -42,6 +44,7 @@ declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
     CadenceAndroid?: CadenceAndroidBridge;
+    __cadenceAuthDeepLink?: (callbackUrl: string) => void;
     __cadenceMediaControl?: (
       command: 'toggle' | 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'favorite' | 'repeat',
       value?: number
@@ -116,6 +119,33 @@ export function setAndroidMediaPlaybackState(
     canPrev: true,
     canNext: true,
   });
+}
+
+export function openAuthTabNative(url: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const trimmed = url.trim();
+  if (!/^https:\/\//i.test(trimmed)) return false;
+
+  if (typeof window.CadenceAndroid?.openAuthTab === 'function') {
+    try {
+      if (window.CadenceAndroid.openAuthTab(trimmed)) {
+        return true;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return openExternalUrlNative(trimmed);
+}
+
+export function consumePendingAuthCallbackNative(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.CadenceAndroid?.consumePendingAuthCallback?.();
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 export function openExternalUrlNative(url: string): boolean {
